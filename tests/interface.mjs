@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  bringToFront, closes, emulateMedia, extensionUrl, frameState, gotoExtensionPage, launch, newPage, Report, setSettings, sleep, until, waitFor,
-  waitForExtensionPage, WORK,
+  bringToFront, closes, emulateMedia, extensionUrl, frameState, gotoExtensionPage, launch, newPage, Report, setSettings, sleep, Unavailable, until,
+  waitFor, waitForExtensionPage, WORK,
 } from "./harness.mjs";
+import { hoverVideo, renderedVideos } from "./youtube-preview.mjs";
 import { serve } from "./serve.mjs";
 
 const report = new Report(process.env.REPORT ?? "interface");
@@ -192,6 +193,100 @@ try {
     }));
     assert(state.recoveryVisible && state.focusedAction === "retry" && !state.buttonHovered && state.tooltipHidden);
     return state;
+  });
+
+  for (const [id, direction, side, top] of [
+    ["inline-preview-player", "ltr", "left", 8],
+    ["inline-preview-player", "rtl", "right", 8],
+    ["corner-player", "ltr", "right", 64],
+    ["corner-player", "rtl", "left", 64],
+  ]) {
+    await step(`${id} (${direction}) puts a clickable button in the top ${side} corner`, async () => {
+      await playerUI(page);
+      const layout = await page.evaluate((id, direction, side) => {
+        const { host, control, session } = window.ui;
+        host.id = id;
+        // A localized player can use a different direction from the document.
+        document.documentElement.dir = direction === "rtl" ? "ltr" : "rtl";
+        host.dir = direction;
+        session.toggle = () => { window.ui.clicked = true; };
+        control.position(host);
+        const frame = host.getBoundingClientRect(), button = control.el.getBoundingClientRect();
+        const style = getComputedStyle(control.el);
+        return {
+          place: control.el.dataset.place,
+          topInset: button.top - frame.top,
+          sideInset: side === "left" ? button.left - frame.left : frame.right - button.right,
+          opacity: style.opacity,
+          visibility: style.visibility,
+        };
+      }, id, direction, side);
+      assert.deepEqual(layout, { place: "corner", topInset: top, sideInset: 8, opacity: "1", visibility: "visible" });
+      await page.click(".musicless-btn");
+      assert.equal(await page.evaluate(() => window.ui.clicked), true);
+      return layout;
+    });
+  }
+
+  for (const [direction, rowClass, place, left, right] of [
+    ["ltr", "ytp-right-controls", "ytp", "8px", ""],
+    ["rtl", "player-controls-top-right", "top", "", "8px"],
+  ]) {
+    await step(`moving from the ${direction} preview corner to ${place} controls clears the inline offsets`, async () => {
+      await playerUI(page);
+      const state = await page.evaluate((direction, rowClass) => {
+        const { host, control } = window.ui;
+        host.id = "inline-preview-player";
+        host.dir = direction;
+        control.position(host);
+        const { el } = control;
+        const corner = { left: el.style.left, right: el.style.right };
+        const row = Object.assign(document.createElement("div"), { className: rowClass });
+        const captions = Object.assign(document.createElement("button"), { className: "ytp-subtitles-button", textContent: "CC" });
+        row.append(captions);
+        host.append(row);
+        control.position(host);
+        return { corner, place: el.dataset.place, beforeCaptions: el.nextElementSibling === captions, left: el.style.left, right: el.style.right };
+      }, direction, rowClass);
+      assert.deepEqual(state, { corner: { left, right }, place, beforeCaptions: true, left: "", right: "" });
+      return state;
+    });
+  }
+
+  await step("the hover-preview smoke test finds a result again after YouTube rebuilds it", async () => {
+    const results = await newPage(browser);
+    try {
+      // Fixture results: a hidden copy, two rendered videos and a playlist.
+      await results.setContent(`<style>a { display: block; width: 160px; height: 90px; }</style>
+        <ytd-thumbnail hidden><a href="/watch?v=hidden">hidden</a></ytd-thumbnail>
+        <ytd-thumbnail><a href="/watch?v=first&pp=1">first</a></ytd-thumbnail>
+        <ytd-thumbnail><a href="/watch?v=mix&list=RD1">mix</a></ytd-thumbnail>
+        <ytd-thumbnail><a href="/watch?v=second">second</a></ytd-thumbnail>`);
+      await results.evaluate(() => {
+        window.hovered = [];
+        document.addEventListener("mouseover", (event) => window.hovered.push(event.target.dataset.copy ?? "original"));
+      });
+      const videos = await renderedVideos(results, { timeout: 2000 });
+      // YouTube rebuilds the first result: a new link for the same video, and
+      // the old one gone.
+      await results.evaluate(() => {
+        const old = document.querySelector('a[href^="/watch?v=first"]');
+        old.replaceWith(Object.assign(document.createElement("a"), { href: "/watch?v=first&pp=2", textContent: "first again" }));
+        document.querySelector('a[href^="/watch?v=first"]').dataset.copy = "rebuilt";
+      });
+      const href = await hoverVideo(results, "first");
+      const hovered = await results.evaluate(() => window.hovered);
+      // A video whose result left the page is unavailable, not an error.
+      await results.evaluate(() => document.querySelector('a[href^="/watch?v=second"]').closest("ytd-thumbnail").remove());
+      const missing = await hoverVideo(results, "second").then(() => null, (error) => error);
+      assert.deepEqual(videos, ["first", "second"]);
+      assert.match(href, /\/watch\?v=first&pp=2$/);
+      assert.deepEqual(hovered, ["rebuilt"]);
+      assert.ok(missing instanceof Unavailable, `a removed result gave ${missing}`);
+      return { videos, hovered };
+    } finally {
+      await results.close();
+    }
   });
 
   for (const layout of ["watch", "ytd-reel-video-renderer", "ytd-reel-video-renderer-cow"]) {
