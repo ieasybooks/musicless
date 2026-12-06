@@ -84,22 +84,19 @@ chrome.storage.session.get("videoTab").then(({ videoTab: tab }) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && "videoTab" in changes) offerBack(changes.videoTab.newValue);
 });
+// The video's document reloads where it was; then its tab comes forward and this
+// page closes. A page that has since replaced that document is not reloaded. If
+// the tab is gone, this page stays, and offers YouTube instead of the way back.
 $("back").addEventListener("click", async () => {
-  const target = videoTab;
-  chrome.storage.session.remove("videoTab");
-  try {
-    const tab = await chrome.tabs.update(target.id, { active: true });
-    await chrome.windows?.update?.(tab.windowId, { focused: true });
-    // Both IDs matter on Chrome/Firefox: a document alone can still be in the
-    // Back/Forward cache. Safari rejects specifying both frameId and documentId.
-    const targetOptions = IN_SAFARI
-      ? { documentId: target.documentId }
-      : { frameId: target.frameId, documentId: target.documentId };
-    await chrome.tabs.sendMessage(target.id, { type: "reload" }, targetOptions).catch(() => {});
-  } catch {
-    location.href = $("open").href; // the tab is gone: YouTube, here
-    return;
-  }
+  const { id, frameId, documentId } = videoTab;
+  // Both IDs matter on Chrome/Firefox: a document alone can still be in the
+  // Back/Forward cache. Safari rejects specifying both frameId and documentId.
+  const options = IN_SAFARI ? { documentId } : { frameId, documentId };
+  await chrome.tabs.sendMessage(id, { type: "reload" }, options).catch(() => {});
+  await chrome.storage.session.remove("videoTab");
+  const tab = await chrome.tabs.update(id, { active: true }).catch(() => null);
+  if (!tab) return;
+  await chrome.windows?.update?.(tab.windowId, { focused: true });
   const self = await chrome.tabs.getCurrent();
-  if (self) chrome.tabs.remove(self.id);
+  if (self) await chrome.tabs.remove(self.id);
 });

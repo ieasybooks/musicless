@@ -14,7 +14,9 @@ import { serve } from "./serve.mjs";
 const report = new Report(process.env.REPORT ?? "interface");
 const server = await serve(process.argv[2] ?? `${WORK}/media`, Number(process.env.PORT ?? 0));
 const origin = `http://127.0.0.1:${server.address().port}`;
-const playerURL = `${origin}/player.html?media=${process.env.MEDIA_SET ?? "synth"}&variant=webm-opus&muted=1&autoplay=1`;
+// Starting at once, the player could append cached audio on a reload before the
+// content script says that Musicless is on; YouTube's player takes far longer.
+const playerURL = `${origin}/player.html?media=${process.env.MEDIA_SET ?? "synth"}&variant=webm-opus&muted=1&autoplay=1&start=300`;
 const { browser, extensionId } = await launch({ consented: false });
 
 async function step(name, fn) {

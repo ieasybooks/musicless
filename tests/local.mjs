@@ -570,7 +570,9 @@ await step("in Arabic the welcome page reads right to left, and turns Musicless 
 await step("turned on from a video's button, the first-run page goes back to it", async () => {
   await setSettings(browser, extensionId, { consented: false }); // no control turns it off again
   try {
-    const page = await open(BASE);
+    // Back reloads the page: a player starting at once could append cached audio
+    // before the content script says that Musicless is on.
+    const page = await open(BASE, "&start=300");
     await play(page);
     await sleep(3000);
     const tabs = await browser.pages();
@@ -583,7 +585,7 @@ await step("turned on from a video's button, the first-run page goes back to it"
     await page.evaluate(() => { window.notReloaded = true; });
     const reloaded = page.waitForNavigation({ timeout: 15000 }).then(() => true, () => false);
     const closed = closes(welcome, 8000);
-    await welcome.click("#back");
+    welcome.click("#back").catch(() => {}); // the page can close before the click returns
     const back = { open_youtube_hidden: instead, reloaded: await reloaded, page_closed: await closed };
     await page.waitForFunction("window.playerReady === true", { timeout: 30000 });
     const fresh = await page.evaluate(() => window.notReloaded !== true);
