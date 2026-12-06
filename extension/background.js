@@ -13,12 +13,58 @@ async function openWelcome() {
   await chrome.windows?.update?.(tab.windowId, { focused: true });
 }
 
+// Safari asks the user to allow each website, so Musicless is ready there only
+// once it is turned on and allowed on YouTube (site-access.js; this background
+// page is a classic script in Safari, so it cannot import it).
+const IN_SAFARI = chrome.runtime.getURL("").startsWith("safari-web-extension:");
+async function readyInSafari() {
+  const { consented } = await chrome.storage.sync.get({ consented: false });
+  if (!consented) return false;
+  const origins = [...new Set(chrome.runtime.getManifest().content_scripts.flatMap((entry) => entry.matches))];
+  return chrome.permissions.contains({ origins }).catch(() => false);
+}
+
+// Safari: until Musicless is ready, the welcome page comes forward when the
+// user opens a tab (the companion app's "Continue in Safari" opens YouTube in
+// one, where Musicless cannot run yet), and when Safari starts this page: an
+// iPhone can turn the extension on while Safari is closed, and Safari then
+// opens with the app's tab already there and no install event. A user who puts
+// setup off is asked less and less: not again for a minute, then two, four and
+// so on, up to an hour, until Safari quits. Only a tab starts that wait: with
+// Safari open, this page starts as the extension is turned on, right before the
+// app's tab. A tab that opens while the welcome page is in front (Safari opens a
+// window for it when none is open), or from it (its privacy link), leaves it there.
+const NUDGE_AGAIN_MS = 60 * 1000;
+const NUDGE_LIMIT_MS = 60 * 60 * 1000;
+async function nudge(tab) {
+  const { nudgeAfter = 0, nudgeWait = NUDGE_AGAIN_MS } = await chrome.storage.session.get(["nudgeAfter", "nudgeWait"]);
+  if (Date.now() < nudgeAfter || await readyInSafari()) return;
+  // Only the extension's own pages are looked up: asking Safari about a
+  // YouTube tab would make it ask the user for YouTube.
+  const welcome = await chrome.tabs.query({ url: chrome.runtime.getURL("welcome.html") });
+  const inFront = ({ id, active, windowId }) =>
+    id === tab?.id || id === tab?.openerTabId || (active && (!tab || windowId === tab.windowId));
+  if (welcome.some(inFront)) return;
+  await openWelcome();
+  if (tab) await chrome.storage.session.set({ nudgeAfter: Date.now() + nudgeWait, nudgeWait: Math.min(nudgeWait * 2, NUDGE_LIMIT_MS) });
+}
+// A new tab gets its address a moment later, and a starting Safari its window.
+// Tabs that open together, or that woke this page, count once.
+let nudging;
+function nudgeSoon(tab) {
+  clearTimeout(nudging);
+  nudging = setTimeout(() => nudge(tab).catch(() => {}), 1000);
+}
+if (IN_SAFARI) {
+  nudgeSoon();
+  chrome.tabs.onCreated.addListener(nudgeSoon);
+}
+
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   // Seed the handshake token on install/update so content scripts can read it
   // from storage without waking an idle background script.
   engineToken().catch(() => {});
-  // Safari does not define chrome.runtime.OnInstalledReason, only the string.
-  if (reason === "install") openWelcome();
+  if (reason === "install" && !IN_SAFARI) openWelcome(); // in Safari, the nudge does
 });
 
 // The hidden frame's secret (see engine.js), made here and nowhere else.

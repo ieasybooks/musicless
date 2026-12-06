@@ -129,7 +129,10 @@ function backgroundSandbox(stored = {}) {
   const later = () => new Promise((resolve) => setTimeout(resolve, 5));
   load("background.js", {
     chrome: {
-      runtime: { onInstalled: { addListener() {} }, onMessage: { addListener: (fn) => { listener = fn; } }, OnInstalledReason: {} },
+      runtime: {
+        getURL: (file) => `chrome-extension://id/${file}`,
+        onInstalled: { addListener() {} }, onMessage: { addListener: (fn) => { listener = fn; } }, OnInstalledReason: {},
+      },
       storage: { local: {
         get: async (key) => {
           const value = storage[key]; // read now, answered later
@@ -372,9 +375,8 @@ test("engine.js reads engineToken directly from chrome.storage.local when presen
   assert.equal(engine.port, null, "idle Safari engine released after 10 s");
 });
 
-test("background.js seeds engineToken and opens welcome on install even when chrome.runtime.OnInstalledReason is absent (Safari)", async () => {
+test("background.js seeds engineToken on install even when chrome.runtime.OnInstalledReason is absent (Safari)", async () => {
   let onInstalled;
-  const created = [];
   const storage = {};
   load("background.js", {
     chrome: {
@@ -389,12 +391,12 @@ test("background.js seeds engineToken and opens welcome on install even when chr
           set: async (values) => { Object.assign(storage, values); },
         },
       },
-      tabs: { query: async () => [], create: async (info) => { created.push(info.url); } },
+      tabs: { onCreated: { addListener() {} } },
     },
     crypto: { randomUUID: () => "seeded-token" },
+    setTimeout() {}, clearTimeout() {}, // Safari's own nudge (safari-setup.test.mjs) waits here
   });
   onInstalled({ reason: "install" });
   await flush();
   assert.equal(storage.engineToken, "seeded-token", "seeded token on install");
-  assert.deepEqual(created, ["safari-web-extension://id/welcome.html"]);
 });
