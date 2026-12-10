@@ -95,6 +95,12 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       graph.ctx = ctx;
       return ctx;
     },
+    releaseSafariAudio: () => { env.releases = (env.releases ?? 0) + 1; },
+    restartSafariAudio: ({ fresh }) => {
+      (env.restarts ??= []).push(fresh);
+      if (fresh) env.refreshSafariAudio();
+      return Promise.resolve();
+    },
     settings: { autoStart: true, consented: true, ...settings },
     resumeAudio() {},
     routeElement: (v) => {
@@ -574,9 +580,9 @@ for (const autoStart of [true, false]) {
   });
 }
 
-test("in Safari, logical user mute drives output gain and hidden paused tabs release the engine quickly", async () => {
+test("in Safari, logical user mute drives output gain and hidden paused tabs release the engine and the sound quickly", async () => {
   const doc = { hidden: true };
-  const { session, video, graph, engine, advance } = sessionSandbox({
+  const { session, video, graph, engine, env, advance } = sessionSandbox({
     safari: true,
     document: doc,
     video: { currentTime: 3, muted: true, volume: 0.75, dataset: { musiclessUserMuted: "0" } },
@@ -592,9 +598,27 @@ test("in Safari, logical user mute drives output gain and hidden paused tabs rel
   advance(6000);
   session.tick();
   assert.equal(session.attached, false, "hidden paused Safari tab sleeps after 5 s");
+  assert.equal(env.releases, 1, "and lets go of the sound before iOS can suspend it");
 });
 
-test("in Safari, a frozen AudioContext clock refreshes at 1x and 0.5x without false positives, and fails closed past the retry cap", () => {
+test("in Safari, a tab asleep before it was hidden lets go of the sound too", async () => {
+  const doc = { hidden: false };
+  const { session, video, engine, env, advance } = sessionSandbox({ safari: true, document: doc, video: { currentTime: 3 } });
+  for (const k of [0, 1]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  await flush();
+  video.pause();
+  await flush();
+  session.tick();
+  advance(31000);
+  session.tick();
+  assert.equal(session.asleep, true);
+  assert.equal(env.releases ?? 0, 0, "nothing is let go of while the page is in front");
+  doc.hidden = true;
+  session.tick();
+  assert.equal(env.releases, 1);
+});
+
+test("in Safari, a frozen AudioContext clock restarts at 1x and 0.5x without false positives, and fails closed past the retry cap", async () => {
   for (const rate of [1, 0.5]) {
     const { session, video, graph, engine, env, advance } = sessionSandbox({
       safari: true,
@@ -614,22 +638,29 @@ test("in Safari, a frozen AudioContext clock refreshes at 1x and 0.5x without fa
     assert.equal(env.refreshed ?? 0, 0, `no false refresh on rapid ticks (${rate}x)`);
 
     // Sustained 1 s with AudioContext.currentTime stuck at 0 while video plays
-    // (including intervening drift resyncs) refreshes the context.
+    // (including intervening drift resyncs) restarts the context, with the
+    // video paused meanwhile.
     for (let i = 0; i < 4; i++) {
       advance(250);
       video.currentTime += 0.25 * rate;
       session.tick();
     }
-    assert.equal(env.refreshed, 1, `refreshed frozen Safari AudioContext at ${rate}x`);
-    assert.equal(session.anchor.context, graph.ctx, "anchor re-created on the fresh context");
+    assert.deepEqual(env.restarts, [false], `restarted the frozen AudioContext at ${rate}x`);
+    assert.equal(video.paused, true, "nothing plays while it restarts");
+    assert.notEqual(session.status, "blocked", "and the user is not asked for a click");
+    await flush();
+    assert.equal(video.paused, false, "the video goes on");
+    assert.equal(env.refreshed ?? 0, 0, "on the same context");
 
-    // If recreated contexts remain frozen, refresh at most MAX_CTX_REFRESHES then fail closed.
+    // If it remains frozen, a fresh context is tried once, then it fails closed.
     for (let i = 0; i < 12 && !session.failure; i++) {
       advance(250);
-      video.currentTime += 0.25 * rate;
+      if (!video.paused) video.currentTime += 0.25 * rate;
       session.tick();
+      await flush();
+      if (env.restarts.length === 2 && session.anchor) assert.equal(session.anchor.context, graph.ctx, "anchor on the fresh context");
     }
-    assert.equal(env.refreshed, 2, `capped Safari AudioContext refreshes at ${rate}x`);
+    assert.deepEqual(env.restarts, [false, true], `capped the restarts at ${rate}x`);
     assert.equal(session.failure?.reason, "audio", `failed closed after persistent frozen clock at ${rate}x`);
   }
 });

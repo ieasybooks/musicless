@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which reloads where it was, instead of showing Back to the video first.
 - The Safari app needs iOS and iPadOS 26.2 or later.
 
+### Fixed
+
+- Safari on iPhone and iPad: a video no longer stays silent when you leave
+  Safari for a while and come back, or pause in the background and play again.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

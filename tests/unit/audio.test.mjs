@@ -48,7 +48,7 @@ function copyOf(base, { failing = false, videos = [], AudioContext, navigator = 
   return load("audio.js", {
     AudioContext, GainNode, Event, XPCNativeWrapper: (value) => value, window: { addEventListener() {} },
     chrome: { runtime: { getURL: (path) => base + path } }, document: { querySelectorAll: () => videos },
-    navigator,
+    navigator, setTimeout,
   });
 }
 
@@ -263,6 +263,45 @@ test("in Safari, interrupted audio refreshes AudioContext via DOM query, rebinds
   const beforeResumes = contexts[1].resumed;
   safari.resumeAudio();
   assert.equal(contexts[1].resumed, beforeResumes + 1, "falls back to resume() when replacement fails");
+});
+
+test("in Safari, sound paused in the background is let go of and taken back, and a frozen context restarts", async () => {
+  const navigator = { audioSession: { type: "auto" } };
+  const contexts = [];
+  const videos = [];
+  const calls = [];
+  class FakeContext {
+    constructor() { this.state = "running"; this.destination = {}; this.edges = []; contexts.push(this); calls.push("new"); }
+    createGain() { return new GainNode(this, "output"); }
+    suspend() { calls.push(`suspend as ${navigator.audioSession.type}`); this.state = "suspended"; return Promise.resolve(); }
+    resume() { calls.push(`resume as ${navigator.audioSession.type}`); this.state = "running"; return Promise.resolve(); }
+    close() { this.state = "closed"; return Promise.resolve(); }
+  }
+  const safari = copyOf(SAFARI, { AudioContext: FakeContext, navigator, videos });
+  const playing = { ...video(), muted: false, paused: false, dataset: {} };
+  videos.push(playing);
+  safari.routeElement(playing);
+  safari.releaseSafariAudio();
+  assert.deepEqual(calls, ["new"], "kept while a video plays through it");
+  playing.paused = true;
+  safari.releaseSafariAudio();
+  safari.releaseSafariAudio();
+  assert.deepEqual(calls.splice(0), ["new", "suspend as auto"], "let go of once");
+  safari.resumeAudio();
+  assert.deepEqual(calls.splice(0), ["resume as playback"]);
+
+  // Play pressed before the suspension has finished still brings the sound back.
+  safari.releaseSafariAudio();
+  contexts[0].state = "running";
+  safari.resumeAudio();
+  assert.deepEqual(calls.splice(0), ["suspend as auto", "resume as playback"]);
+
+  await safari.restartSafariAudio();
+  assert.deepEqual(calls.splice(0), ["suspend as auto", "resume as playback"]);
+  assert.equal(contexts.length, 1);
+  await safari.restartSafariAudio({ fresh: true });
+  assert.deepEqual(calls.splice(0), ["suspend as auto", "new", "resume as playback"]);
+  assert.equal(contexts[0].state, "closed");
 });
 
 test("Chrome does not touch navigator.audioSession", () => {

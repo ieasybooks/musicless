@@ -30,6 +30,45 @@ function ensureAudioSession() {
   }
 }
 
+// While the session type is "playback", WebKit neither interrupts Web Audio nor
+// gives up the audio session when iOS suspends the page. iOS takes the session
+// anyway, and a page that comes back believing it still has it never asks for
+// it again: every AudioContext then says "running" while its clock stands
+// still. So what is paused in the background lets go of both first, and
+// resumeAudio() takes them back.
+let released = false;
+export function releaseSafariAudio() {
+  if (!IN_SAFARI || !context || context.state !== "running") return;
+  for (const video of document.querySelectorAll("video")) {
+    if (graphs.has(video) && !video.paused) return; // another video still plays through it
+  }
+  letGo(context);
+}
+
+function letGo(ctx) {
+  released = true;
+  if ("audioSession" in navigator) {
+    try {
+      navigator.audioSession.type = "auto";
+    } catch {
+      // As in ensureAudioSession().
+    }
+  }
+  return ctx.suspend().catch(() => {});
+}
+
+// The same for a context found frozen, with the videos it plays paused: WebKit
+// gives up the audio session only once nothing plays. The context is kept the
+// first time, as a new one may need a click to start.
+const LET_GO_MS = 500; // a broken audio device may never answer
+export async function restartSafariAudio({ fresh = false } = {}) {
+  if (!IN_SAFARI || !context) return;
+  const ctx = context;
+  await Promise.race([letGo(ctx), new Promise((resolve) => setTimeout(resolve, LET_GO_MS))]);
+  if (ctx !== context || (fresh && refreshSafariAudio() !== ctx)) return;
+  resumeAudio();
+}
+
 function bindSafariOutput(graph, ctx) {
   const level = graph.output ? graph.output.gain.value : 1;
   graph.output?.disconnect();
@@ -57,6 +96,7 @@ export function audioContext() {
 // stale AudioContext and rebind every routed video's output gain to a fresh one.
 export function refreshSafariAudio() {
   if (!IN_SAFARI || !context) return context;
+  released = false;
   ensureAudioSession();
   let next;
   try {
@@ -134,7 +174,8 @@ export function resumeAudio() {
     const previous = context;
     if (refreshSafariAudio() !== previous) return;
   }
-  if (context.state === "suspended" || context.state === "interrupted") {
+  if (released || context.state === "suspended" || context.state === "interrupted") {
+    released = false; // also while it is still being suspended: WebKit does one after the other
     ensureAudioSession();
     context.resume().catch(() => {});
   }

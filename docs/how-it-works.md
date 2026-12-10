@@ -247,10 +247,16 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
     and silences the element natively via `video.muted = true` from the isolated
     world while Safari-only `safari-silence.js` shadows `HTMLMediaElement.prototype.muted`
     in the page world (preserving logical mute state and mapping iOS native
-    fullscreen speaker toggles to it). When iOS interrupts or detaches an
-    `AudioContext`'s hardware clock in a background tab, `audio.js` and
-    `session.js` recreate the context and rebind active video outputs (capped
-    before failing closed).
+    fullscreen speaker toggles to it). With that session type, WebKit neither
+    interrupts Web Audio in a background tab nor gives up the audio session
+    when iOS suspends the page, so back in Safari the context can report
+    `running` while its clock stays frozen, and a new context does not start
+    either. So a video that is paused long enough in a hidden tab lets go of
+    both (`releaseSafariAudio()`: session type `auto`, context suspended) and
+    `resumeAudio()` takes them back on Play; a frozen clock found while a video
+    plays makes `session.js` hold it while `restartSafariAudio()` lets go and
+    takes them back (the second time with a new context), before failing
+    closed.
   - WebKit's `SharedWorker` loader omits `safari-web-extension://` scheme
     handlers (`NSURLError -1002`), so Safari runs `model-worker.js` in a
     dedicated `Worker` per matching frame with shorter idle/background teardown
