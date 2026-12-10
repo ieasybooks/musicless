@@ -29,6 +29,12 @@ const UNKNOWN_SOURCE_MS = 2000;
 const STALL_MS = 400; // playing, but the clock has not moved for this long
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
 const MAX_AUDIO_RESTARTS = 2; // fail closed if restarted contexts stay frozen
+// Safari's ManagedMediaSource lets the player load up to 30 s ahead, then not
+// again until less than 10 s is left: less than a whole window. A video held for
+// the rest of one would never get it, so near the end of the audio it has, the
+// worker may make a chunk from the part that is there (tab-worker.js).
+const SHORT_LEAD = 4;
+const SHORT_HOLD_MS = 2000; // a video that is held gets this long to load the whole window
 // Paused, ended or muted this long: let the engine go. Shorter on Safari,
 // where each tab owns a dedicated model worker (~250-340 MiB).
 const SLEEP_MS = IN_SAFARI ? 30 * 1000 : 2 * 60 * 1000;
@@ -282,6 +288,7 @@ export class Session {
     this.idleSince = null;
     if (this.intent.held) this.holdStarted = performance.now();
     this.requested = null; // forces a fresh request list
+    for (const [k, { short }] of this.chunks) if (short) this.chunks.delete(k);
     this.unchecked = new Set(this.chunks.keys());
     this.workerId = this.engine.attach(this);
     this.capture.subscribe(this.streamId, this);
@@ -372,7 +379,7 @@ export class Session {
     const buffer = ctx.createBuffer(2, message.left.length, RATE);
     buffer.copyToChannel(message.left, 0);
     buffer.copyToChannel(message.right, 1);
-    this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print });
+    this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print, short: !!message.short });
     this.unchecked.delete(message.k);
     this.stats.made++;
     if (DEBUG) {
@@ -623,16 +630,22 @@ export class Session {
     // Ask for the current chunk first (from the playhead), then the ones ahead.
     const want = [];
     for (let i = k; i <= Math.min(k + AHEAD, last); i++) {
-      if (!this.chunks.has(i)) want.push({ k: i, from: i === k ? Math.max(0, time - 0.25) : chunkStart(i) });
+      const chunk = this.chunks.get(i);
+      if (!chunk || chunk.short) want.push({ k: i, from: i === k ? Math.max(0, time - 0.25) : chunkStart(i) });
     }
     const playing = this.intent.wantsPlay && !video.ended;
+    // Where the audio made so far ends. Near it, a video that is held there goes
+    // on asking for the part that is there; held elsewhere, it waits first.
+    const end = want.length ? this.chunks.get(want[0].k)?.cut ?? chunkStart(want[0].k) : Infinity;
+    const short = IN_SAFARI && playing && ((time < end && time > end - SHORT_LEAD) ||
+      (this.intent.held && performance.now() - this.holdStarted > SHORT_HOLD_MS));
     const key = want.map((w) => w.k).join();
     const asked = this.requested;
-    if (!asked || forget.length || key !== asked.key || playing !== asked.playing || !Object.is(video.duration, asked.duration) ||
+    if (!asked || forget.length || key !== asked.key || playing !== asked.playing || short !== asked.short || !Object.is(video.duration, asked.duration) ||
         Math.abs(time - asked.time) > 30) {
-      this.requested = { key, playing, time, duration: video.duration };
-      const have = [...this.chunks].map(([i, { cut, print }]) => ({ k: i, cut, print }));
-      this.engine.post({ type: "want", streamId: this.workerId, chunks: want, forget, have, duration: video.duration, playing, position: time });
+      this.requested = { key, playing, short, time, duration: video.duration };
+      const have = [...this.chunks].filter(([, chunk]) => !chunk.short).map(([i, { cut, print }]) => ({ k: i, cut, print }));
+      this.engine.post({ type: "want", streamId: this.workerId, chunks: want, forget, have, duration: video.duration, playing, short, position: time });
     }
 
     // Hold the video rather than play music while the audio it needs is missing,
@@ -648,7 +661,8 @@ export class Session {
       return;
     }
     const lead = this.intent.held ? 3 : 0.5;
-    const needed = !blocked && this.playable(k, time) &&
+    const here = this.chunks.get(k);
+    const needed = !blocked && this.playable(k, time) && !(here.short && time > here.cut - lead) &&
       (k >= last || time < chunkStart(k + 1) - lead || this.playable(k + 1, chunkStart(k + 1)));
     if (needed || !playing || !audible) {
       if (this.intent.held) this.intent.release();
