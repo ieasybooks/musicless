@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Safari on iPhone and iPad: a video no longer stays silent when you leave
   Safari for a while and come back, or pause in the background and play again.
+- Safari on iPhone and iPad: a video no longer stops for good with “This is
+  taking longer than expected” when it played on in the background or waited
+  for its next part of audio.
 
 ## [1.2.0] - 2026-11-30
 

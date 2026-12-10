@@ -16,6 +16,7 @@ import { applyFades, chunkIndex, chunkStart, RATE, WINDOW_SAMPLES, WINDOW_SECOND
 const WARMUP_SECONDS = 0.25; // decoder pre-roll before a window starts
 const GAP_TOLERANCE = 0.005;
 const LEAD_TOLERANCE = 0.3; // the page asks from 0.25 s before the playhead
+const SHORT_SECONDS = 3.5; // the least a short chunk adds to what can be played
 // Encoded audio kept behind the playhead. Players hold at most ~10 minutes of
 // audio in their own buffers; seeking further back makes them append it again.
 // Safari keeps the full 15-minute window so backward seeks into buffered audio
@@ -25,7 +26,7 @@ const KEEP_BEHIND_SECONDS = 900;
 const MAX_STREAM_BYTES = IN_SAFARI ? 16 * 2 ** 20 : 64 * 2 ** 20; // ~14 min on Safari, >30 min elsewhere
 let port = null;
 let model = null;
-// stream id -> { id, buffers, frames, removed, bytes, ended, duration, wanted, done, carried, replayed, playing, position }
+// stream id -> { id, buffers, frames, removed, bytes, ended, duration, wanted, done, carried, replayed, playing, short, position }
 const streams = new Map();
 let busy = false;
 let current = null; // the job being separated
@@ -39,6 +40,7 @@ function newStream(id) {
   const stream = {
     id, buffers: new Map(), frames: [], removed: [], bytes: 0, ended: false, duration: Infinity,
     wanted: [], done: new Map(), playing: false, position: 0, // done: k -> where its audio was cut by the stream's end
+    short: false, shorts: new Map(), // whether the page takes short chunks (shortened()), and k -> where those it has end
     carried: new Map(), replayed: false, // chunks an earlier worker made, until checked against this one's audio
   };
   streams.set(id, stream);
@@ -128,9 +130,14 @@ function removeFrames(stream, buffer, start, end) {
 function invalidate(stream, { replaced, added }) {
   const changes = (k, cut) => (replaced && inWindow(k, ...replaced)) ||
     (added && added[1] > cut + GAP_TOLERANCE && inWindow(k, ...added));
-  if (current?.stream === stream && changes(current.k, current.cut)) current.stale = true;
+  // More audio leaves a short chunk as it is: the whole one follows anyway.
+  if (current?.stream === stream && changes(current.k, current.short ? Infinity : current.cut)) current.stale = true;
   const changed = [...stream.done].filter(([k, cut]) => changes(k, cut)).map(([k]) => k);
   for (const k of changed) stream.done.delete(k);
+  for (const k of [...stream.shorts.keys()].filter((k) => changes(k, Infinity))) {
+    stream.shorts.delete(k);
+    changed.push(k);
+  }
   if (changed.length) send({ type: "changed", streamId: stream.id, chunks: changed });
 }
 
@@ -291,10 +298,10 @@ function streamEnd(stream) {
 // A chunk can be separated once audio runs unbroken from `from` (the earliest
 // time the page needs) to the window's end. Returns the frame range and the
 // time from which the result is valid.
-function ready(stream, k, from) {
+function ready(stream, k, from, reach = streamEnd(stream)) {
   const start = chunkStart(k);
   const end = start + WINDOW_SECONDS;
-  const stop = Math.min(end, streamEnd(stream));
+  const stop = Math.min(end, reach);
   if (start >= stop) return null;
   const found = run(stream, Math.max(start - WARMUP_SECONDS, 0), stop);
   if (!found) return null;
@@ -307,6 +314,23 @@ function ready(stream, k, from) {
   if (runStart > Math.max(from, start, 0) + LEAD_TOLERANCE) return null;
   const late = from > start && runStart > start + GAP_TOLERANCE;
   return { range: [first, last], validFrom: late ? runStart : start, cut: stop < end ? stop : Infinity };
+}
+
+// The first chunk the page misses, made from the part of its window that is
+// there, if the page takes that: in Safari the player may not load the rest
+// until the video plays on (session.js). It plays up to its cut, and the page
+// keeps asking for the whole one.
+function shortened(stream, { k, from }) {
+  if (!stream.short || stream.wanted[0].k !== k) return null;
+  const start = Math.max(from, chunkStart(k));
+  const list = stream.frames;
+  let last = firstFrom(list, start + LEAD_TOLERANCE) - 1;
+  if (last < 0) return null;
+  while (last + 1 < list.length && list[last + 1].time <= list[last].time + list[last].duration + GAP_TOLERANCE) last++;
+  const reach = Math.min(list[last].time + list[last].duration, chunkStart(k) + WINDOW_SECONDS);
+  if (reach < Math.max(stream.position, start, stream.shorts.get(k) ?? 0) + SHORT_SECONDS) return null;
+  const found = ready(stream, k, from, reach);
+  return found && { ...found, short: true };
 }
 
 // Decodes frames of one decoder config. Output is placed at the rate it comes
@@ -403,7 +427,7 @@ async function separate(stream, job) {
   const frames = stream.frames.slice(job.range[0], job.range[1] + 1); // before anything can change the list
   const print = fingerprint(frames);
   const windowStart = chunkStart(job.k);
-  const end = streamEnd(stream);
+  const end = Math.min(streamEnd(stream), job.cut);
   const decoded = await decodeWindow(stream, frames, windowStart);
   const [left, right] = decoded.channels;
   // Before the captured run (after a seek) and past the media's end the window
@@ -446,7 +470,7 @@ function nextJob() {
     const here = chunkIndex(stream.position);
     for (const { k, from } of stream.wanted) {
       if (stream.done.has(k)) continue;
-      const found = ready(stream, k, from);
+      const found = ready(stream, k, from) ?? shortened(stream, { k, from });
       if (!found) continue;
       const priority = (stream.playing ? 0 : 10) + Math.max(0, k - here);
       if (!best || priority < best.priority) best = { stream, k, priority, ...found };
@@ -462,13 +486,18 @@ async function pump() {
   try {
     for (let job = nextJob(); job; job = nextJob()) {
       const { stream } = job;
-      stream.done.set(job.k, job.cut);
+      if (job.short) {
+        stream.shorts.set(job.k, job.cut);
+      } else {
+        stream.shorts.delete(job.k);
+        stream.done.set(job.k, job.cut);
+      }
       current = job;
       try {
         const { vocals, print, timing } = await separate(stream, job);
         if (streams.get(stream.id) !== stream || job.stale) continue; // dropped, or its audio changed, while it ran
         // With where the stream's end cut it and what it was made from, for a later worker to check.
-        send({ type: "chunk", streamId: stream.id, k: job.k, validFrom: job.validFrom, cut: job.cut, print, left: vocals.left, right: vocals.right, timing },
+        send({ type: "chunk", streamId: stream.id, k: job.k, validFrom: job.validFrom, cut: job.cut, short: !!job.short, print, left: vocals.left, right: vocals.right, timing },
           [vocals.left.buffer, vocals.right.buffer]);
       } catch (error) {
         if (streams.get(stream.id) !== stream || job.stale) continue;
@@ -530,6 +559,7 @@ function onMessage({ data }) {
       if (!stream) return;
       stream.wanted = data.chunks;
       stream.playing = !!data.playing;
+      stream.short = !!data.short;
       stream.position = data.position ?? stream.position;
       if (Number.isFinite(data.duration)) stream.duration = data.duration;
       // Chunks the page evicted can be separated again when it asks later; the
@@ -537,6 +567,7 @@ function onMessage({ data }) {
       // once checked.
       for (const k of data.forget ?? []) {
         stream.done.delete(k);
+        stream.shorts.delete(k);
         stream.carried.delete(k);
       }
       for (const { k, cut, print } of data.have ?? []) if (!stream.done.has(k)) stream.carried.set(k, { cut, print });

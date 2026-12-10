@@ -665,6 +665,41 @@ test("in Safari, a frozen AudioContext clock restarts at 1x and 0.5x without fal
   }
 });
 
+test("in Safari, a video near the end of its audio takes a short chunk, plays it to its cut, and keeps asking for the whole one", async () => {
+  const { session, video, engine, advance } = sessionSandbox({ safari: true, video: { currentTime: 3 } });
+  const second = grid.chunkStart(1);
+  const deliver = (message) => engine.deliver({ ...message, streamId: session.workerId });
+  deliver(chunk(0));
+  assert.equal(engine.wants().at(-1).short, false, "chunk 1 has time to load in full");
+  const at = (time) => { video.currentTime = time; advance(250); session.tick(); };
+  at(second - 3.5);
+  assert.equal(engine.wants().at(-1).short, true);
+  deliver({ ...chunk(1), short: true, cut: second + 9 });
+  assert.equal(engine.wants().at(-1).short, false);
+  assert.equal(engine.wants().at(-1).chunks[0].k, 1, "still wanted in full");
+  at(second + 1);
+  assert.equal(session.intent.held, false);
+  at(second + 8.75);
+  await flush();
+  assert.equal(video.paused, true, "held before the silence past the cut");
+  deliver(chunk(1));
+  await flush();
+  assert.equal(video.paused, false, "the whole chunk plays on");
+  assert.notEqual(engine.wants().at(-1).chunks[0].k, 1);
+});
+
+test("in Safari, a held video takes a short chunk only once the whole window had time to load; elsewhere never", () => {
+  for (const safari of [true, false]) {
+    const { session, engine, advance } = sessionSandbox({ safari, video: { currentTime: 3 } });
+    session.tick();
+    assert.equal(session.intent.held, true);
+    assert.equal(engine.wants().some((want) => want.short), false);
+    advance(2100);
+    session.tick();
+    assert.equal(engine.wants().at(-1).short, safari);
+  }
+});
+
 test("in Safari, a chunk arriving right after AudioContext replacement re-anchors instead of scheduling on the old clock", () => {
   const { session, graph, engine, env, started } = sessionSandbox({
     safari: true,

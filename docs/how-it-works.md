@@ -257,6 +257,14 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
     plays makes `session.js` hold it while `restartSafariAudio()` lets go and
     takes them back (the second time with a new context), before failing
     closed.
+  - iPhone Safari's `ManagedMediaSource` loads no more once about 30 s are
+    buffered ahead of the playhead, and starts again only below about 10 s, so
+    a video held for its next chunk with less than a whole window (about 12 s)
+    buffered would wait for audio that never comes. In Safari, a video held for
+    2 s, or playing within 4 s of the end of the audio it has, asks for a short
+    chunk: the tab worker makes the first missing chunk from the part of its
+    window that is there (at least 3.5 s more), the video plays it up to its
+    cut, the player loads again, and the whole chunk replaces it.
   - WebKit's `SharedWorker` loader omits `safari-web-extension://` scheme
     handlers (`NSURLError -1002`), so Safari runs `model-worker.js` in a
     dedicated `Worker` per matching frame with shorter idle/background teardown
