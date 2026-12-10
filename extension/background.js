@@ -83,8 +83,30 @@ function engineToken() {
   return next;
 }
 
+// Safari opens a link from another app in Enhanced Security mode, where
+// Musicless is too slow to work (script-speed.js); a video's page that finds
+// itself there asks to be loaded again (session.js), and a load asked for here
+// leaves that mode. Once per tab in a few minutes: a page still that slow after
+// it will not be helped by more (Lockdown Mode slows every page), and offers
+// Reload page. An embedded player's tab is another site's, and is loaded again
+// only when the user asks for it with that button.
+const RELOADED_RECENTLY_MS = 5 * 60 * 1000;
+async function leaveEnhancedSecurity({ tab, frameId }, asked) {
+  const key = `leftEnhancedSecurity:${tab.id}`;
+  const { [key]: last = 0 } = await chrome.storage.session.get(key);
+  if (!asked && (frameId !== 0 || Date.now() - last < RELOADED_RECENTLY_MS)) return false;
+  await chrome.storage.session.set({ [key]: Date.now() });
+  // After the answer, which the page would not get once it is gone.
+  setTimeout(() => chrome.tabs.reload(tab.id).catch(() => {}));
+  return true;
+}
+
 // Only the extension's own scripts can send these (pages cannot reach it).
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "leave-enhanced-security") {
+    leaveEnhancedSecurity(sender, message.asked).then(sendResponse, () => sendResponse(false));
+    return true;
+  }
   if (message?.type === "open-welcome") {
     const asked = sender.tab ? chrome.storage.session.set({
       videoTab: { id: sender.tab.id, frameId: sender.frameId, documentId: sender.documentId },

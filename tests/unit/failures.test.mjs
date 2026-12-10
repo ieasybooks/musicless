@@ -7,7 +7,7 @@ const { createFailure } = load("failures.js", { t: (key) => key });
 test("each failure offers what can help: nothing more, a page reload, or another try", () => {
   const offers = {
     protected: null, codec: null, source: null,
-    missed: "reload", uncaptured: "reload", engine: "reload", audio: "reload", updated: "reload",
+    missed: "reload", uncaptured: "reload", engine: "reload", audio: "reload", updated: "reload", guarded: "reload",
     slow: "retry", error: "retry",
   };
   for (const [reason, action] of Object.entries(offers)) {
