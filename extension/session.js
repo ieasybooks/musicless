@@ -14,8 +14,9 @@
 import { IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
 import { chunkIndex, chunkStart, OVERLAP_SAMPLES, RATE } from "./grid.js";
 import { createFailure } from "./failures.js";
-import { reloadPage } from "./navigation.js";
+import { leaveEnhancedSecurity, reloadPage } from "./navigation.js";
 import { PlaybackIntent } from "./playback-intent.js";
+import { scriptsRunSlowly } from "./script-speed.js";
 import { StretchedPlayback } from "./stretch.js";
 
 const AHEAD = 6; // chunks kept ready ahead of the playhead
@@ -25,6 +26,8 @@ const DRIFT_LIMIT = 0.045; // re-anchor at once beyond this
 const DRIFT_STEADY = 0.015; // or when every reading of the last 2 s is this far off the same way
 const DRIFT_SAMPLES = 8;
 const HOLD_LIMIT_MS = 30000;
+const GUARDED_MS = 4000; // Safari: still no audio this long into a hold, check for Enhanced Security mode
+const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not come: offer the button
 const UNKNOWN_SOURCE_MS = 2000;
 const STALL_MS = 400; // playing, but the clock has not moved for this long
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
@@ -100,6 +103,7 @@ export class Session {
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
     this.ctxRefreshes = 0;
     this.restarting = false; // its frozen AudioContext is being restarted
+    this.leavingGuarded = null; // when a reload out of Enhanced Security mode was asked for
     this.ticks = 0;
     this.stats = { holds: 0, resyncs: 0, made: 0, timings: [], drift: [], firstAudioMs: null };
     this.events = [];
@@ -539,6 +543,15 @@ export class Session {
     this.intent.hold();
   }
 
+  // Safari: the background page loads the page again, once per tab (background.js).
+  leaveGuarded() {
+    this.leavingGuarded = performance.now();
+    this.trace({ e: "guarded" });
+    leaveEnhancedSecurity(this.video.currentTime).then((reloading) => {
+      if (!reloading && !this.stats.made) this.fail("guarded");
+    });
+  }
+
   // Safari: the video waits while its frozen AudioContext starts again.
   restartAudio() {
     this.ctxClock = null;
@@ -670,7 +683,17 @@ export class Session {
       this.hold();
     }
     if (blocked) this.holdStarted = performance.now(); // waiting for the user, not for Musicless
-    if (this.intent.held && performance.now() - this.holdStarted > HOLD_LIMIT_MS) {
+    // Safari opens a link from another app in Enhanced Security mode, where
+    // Musicless is far too slow to make any audio (script-speed.js). A page
+    // loaded again leaves that mode, so ask for that at once rather than wait
+    // the whole time; when it will not come, offer it as Reload page.
+    const waited = this.intent.held ? performance.now() - this.holdStarted : 0;
+    if (IN_SAFARI && !this.stats.made && waited > GUARDED_MS && scriptsRunSlowly()) {
+      if (this.leavingGuarded === null) this.leaveGuarded();
+      else if (performance.now() - this.leavingGuarded > LEAVE_GUARDED_MS) this.fail("guarded");
+      if (this.failure) return;
+    }
+    if (waited > HOLD_LIMIT_MS) {
       this.fail("slow");
       return;
     }

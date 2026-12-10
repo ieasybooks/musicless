@@ -30,7 +30,7 @@ class Video extends EventTarget {
   }
 }
 
-function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, document = { hidden: false } } = {}) {
+function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, slowScripts = false, reloadsTab = true, document = { hidden: false } } = {}) {
   let now = 1000;
   const param = () => ({ value: 1, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} });
   const started = [];
@@ -102,6 +102,10 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       return Promise.resolve();
     },
     settings: { autoStart: true, consented: true, ...settings },
+    scriptsRunSlowly: () => {
+      env.speedChecks = (env.speedChecks ?? 0) + 1;
+      return slowScripts;
+    },
     resumeAudio() {},
     routeElement: (v) => {
       env.routed = (env.routed ?? 0) + 1;
@@ -110,7 +114,13 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       return graph;
     },
     performance: { now: () => now },
-    chrome: { runtime: { id: "test", getManifest: () => ({}), getURL: (file) => file } },
+    chrome: {
+      runtime: {
+        id: "test", getManifest: () => ({}), getURL: (file) => file,
+        // background.js: whether it loads the tab again
+        sendMessage: async (message) => { (env.messages ??= []).push(message); return reloadsTab; },
+      },
+    },
     setInterval: () => 0,
     clearInterval() {},
     setTimeout: () => 0,
@@ -245,6 +255,71 @@ test("a new source gets a fresh hold deadline", () => {
   advance(30000);
   session.tick();
   assert.equal(session.failure?.reason, "slow");
+});
+
+test("Safari: a first chunk that is not there after 4 s in Enhanced Security mode has the tab loaded again, where it was", async () => {
+  const { session, env, reloads, advance } = sessionSandbox({ safari: true, slowScripts: true, video: { currentTime: 75.6 } });
+  assert.equal(session.intent.held, true, "held for the first chunk");
+  advance(3500);
+  session.tick();
+  assert.equal(env.speedChecks ?? 0, 0, "scripts are timed only when the wait is long enough to matter");
+  advance(1000);
+  session.tick();
+  session.tick();
+  await flush();
+  assert.deepEqual(plain(env.messages), [{ type: "leave-enhanced-security", url: "https://www.youtube.com/watch?v=abc&t=75s" }], "asked once");
+  assert.equal(session.failure, null, "the page waits for its reload");
+  assert.equal(reloads.length, 0, "the background page loads it, not the page itself");
+
+  // A reload that never comes: the panel offers it.
+  advance(5500);
+  session.tick();
+  assert.equal(session.failure?.reason, "guarded");
+  assert.equal(session.failure.action, "reload");
+  assert.equal(env.messages.length, 1);
+  session.retry();
+  assert.equal(reloads.length, 1, "Reload page loads the page again, which leaves that mode");
+});
+
+test("Safari: in Enhanced Security mode, a tab the background page will not load again fails at once, with Reload page", async () => {
+  const { session, env, advance } = sessionSandbox({ safari: true, slowScripts: true, reloadsTab: false });
+  advance(4500);
+  session.tick();
+  await flush();
+  assert.equal(env.messages.length, 1);
+  assert.equal(session.failure?.reason, "guarded");
+  assert.equal(session.failure.action, "reload");
+});
+
+test("Safari: a slow first chunk with scripts at full speed waits the whole time, then fails as slow", () => {
+  const { session, advance } = sessionSandbox({ safari: true });
+  advance(5000);
+  session.tick();
+  assert.equal(session.failure, null, "an ordinary device that is slow to start is given time");
+  advance(26000);
+  session.tick();
+  assert.equal(session.failure?.reason, "slow");
+});
+
+test("Enhanced Security is only looked for in Safari, and only before the first chunk", () => {
+  const chrome = sessionSandbox({ slowScripts: true });
+  chrome.advance(5000);
+  chrome.session.tick();
+  assert.equal(chrome.session.failure, null);
+  assert.equal(chrome.env.speedChecks ?? 0, 0);
+
+  const { session, video, engine, env, advance } = sessionSandbox({ safari: true, slowScripts: true, video: { currentTime: 3 } });
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  engine.deliver({ ...chunk(1), streamId: session.workerId });
+  session.tick();
+  video.currentTime = 40; // a seek to audio that is not made yet
+  session.tick();
+  assert.equal(session.intent.held, true);
+  advance(5000);
+  session.tick();
+  assert.notEqual(session.failure?.reason, "guarded", "audio was made here, so this page is fast enough");
+  assert.equal(env.speedChecks ?? 0, 0);
+  assert.equal(env.messages, undefined, "no reload asked for");
 });
 
 test("a changed duration is passed on to the worker", () => {

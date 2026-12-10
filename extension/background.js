@@ -89,8 +89,42 @@ function engineToken() {
   return next;
 }
 
+// Safari opens a link from another app in Enhanced Security mode, where
+// Musicless is too slow to work (script-speed.js); a video's page that finds
+// itself there asks to be loaded again (session.js), and a load asked for here
+// leaves that mode. Once per tab in a few minutes: a page still that slow
+// after it will not be helped by more (Lockdown Mode slows every page), and
+// then no tab is reloaded again this Safari session; the page offers Reload page.
+const RELOADED_RECENTLY_MS = 5 * 60 * 1000;
+let leaving = Promise.resolve();
+function leaveEnhancedSecurity(sender, url) {
+  const next = leaving.then(async () => {
+    const tab = sender.tab?.id;
+    const from = sender.url ?? sender.tab?.url;
+    if (tab === undefined || sender.frameId !== 0 || !from || new URL(url).origin !== new URL(from).origin) return false;
+    const { guardedReloads = {}, guardedStays = false } = await chrome.storage.session.get(["guardedReloads", "guardedStays"]);
+    if (guardedStays) return false;
+    const now = Date.now();
+    if (now - (guardedReloads[tab] ?? -Infinity) < RELOADED_RECENTLY_MS) {
+      await chrome.storage.session.set({ guardedStays: true });
+      return false;
+    }
+    const recent = Object.entries(guardedReloads).filter(([, at]) => now - at < RELOADED_RECENTLY_MS);
+    await chrome.storage.session.set({ guardedReloads: { ...Object.fromEntries(recent), [tab]: now } });
+    // After the answer, which the page would not get once it is gone.
+    setTimeout(() => chrome.tabs.update(tab, { url }).catch(() => {}));
+    return true;
+  });
+  leaving = next.catch(() => {});
+  return next.catch(() => false);
+}
+
 // Only the extension's own scripts can send these (pages cannot reach it).
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "leave-enhanced-security") {
+    leaveEnhancedSecurity(sender, message.url).then(sendResponse);
+    return true;
+  }
   if (message?.type === "open-welcome") {
     const asked = sender.tab ? chrome.storage.session.set({
       videoTab: { id: sender.tab.id, frameId: sender.frameId, documentId: sender.documentId },

@@ -23,6 +23,7 @@ video plays, and plays them in place of the original track.
 | `capture.js` | Page world, before the site's scripts. Wraps `MediaSource`/`SourceBuffer` so it sees the encoded audio the player appends (Opus in WebM, AAC in MP4), and the ranges it removes or replaces (such as another audio track). Every wrapper calls the browser's own method first and records only what the browser accepted, so Musicless can never break the player. Keeps at most 16 MiB of recent audio per stream and 48 MiB per page, trimmed at segment boundaries with the format header kept, and frees a stream when its player detaches it. Until the user has turned Musicless on, it keeps only format headers. Nothing is downloaded. |
 | `intent.js` | Page world. Reports the page's `play()`/`pause()` calls, so a pause the user makes while Musicless holds the video is not undone. |
 | `safari-silence.js` | Page world, Safari only (`tools/safari-manifest.mjs`). Shadows `HTMLMediaElement.prototype.muted` while `audio.js` silences the element natively, keeping the user's logical mute state and mapping iOS native fullscreen speaker toggles to it. |
+| `script-speed.js` | Safari only, in effect: times a short loop once per page to tell Enhanced Security mode (scripts without a JIT) from an ordinary page (Browser quirks). |
 | `content.js`, `main.js` | Built into the classic content script `content.bundle.js` by pinned, build-only esbuild. Chrome loads it directly, avoiding cross-origin module requests that can log origin errors on YouTube after an extension reload. Give every `<video>` a `Session` as soon as it appears (before it can play) and a `Button` once it has a visible player. `capture-bus.js` checks every message from the page world before anything acts on it. |
 | `session.js` | One video's music removal: follows its source, routes its audio through Web Audio (original silenced, separated voices at the page's volume), asks the engine for chunks around the playhead, schedules them on the video's clock, holds the video when a chunk is missing, fails closed. |
 | `audio.js`, `playback-intent.js` | The page's one AudioContext and each video's routing; in Firefox, the leash and taking a video over from an earlier copy (Browser quirks). The user's play or pause, kept apart from Musicless's holds. |
@@ -151,8 +152,10 @@ page; see Browser quirks for Firefox), the
 original stays silent, the video pauses, and a dialog in the middle of the
 player offers **Try again** or **Play original sound**. When only a reload can help
 (the extension was updated, the audio went by before it could be captured, the
-engine could not start again, or the sound cannot start), it offers **Reload
-page** instead; on a watch page the reload keeps the position. When nothing can
+engine could not start again, the sound cannot start, or Safari runs the page
+in its Enhanced Security mode and Musicless's own reload did not take it out),
+it offers **Reload page** instead; on a watch page the reload keeps the
+position. When nothing can
 help (copy-protected audio, a format Musicless cannot read, a player whose sound
 it cannot reach), it offers only **Play original sound**, and the dialog itself
 takes focus so that a stray Space does not start the music. Escape or a click
@@ -265,6 +268,15 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
     chunk: the tab worker makes the first missing chunk from the part of its
     window that is there (at least 3.5 s more), the video plays it up to its
     cut, the player loads again, and the whole chunk replaces it.
+  - Safari opens a link from another app (Messages, Mail, the companion app's
+    **Continue in Safari**) in its Enhanced Security mode, where scripts run
+    without a JIT and Musicless cannot remove music in time. If a video's first
+    chunk is still missing after 4 s and a short loop runs at interpreter speed
+    (`script-speed.js`), the page asks the background page to load its tab
+    again where it was (`tabs.update`), which leaves that mode. Once per tab:
+    a page still that slow within 5 min of its reload (Lockdown Mode slows
+    every page) turns these reloads off until Safari quits, and a reload that is
+    refused or has not come within 5 s fails closed with **Reload page**.
   - WebKit's `SharedWorker` loader omits `safari-web-extension://` scheme
     handlers (`NSURLError -1002`), so Safari runs `model-worker.js` in a
     dedicated `Worker` per matching frame with shorter idle/background teardown

@@ -22,6 +22,7 @@
   "failure_uncaptured": {"message": "Try reloading the page.", "description": "Musicless could not find this player’s sound (it may play in a part of the page Musicless cannot read)."},
   "failure_source": {"message": "Musicless can’t access the sound in this video."},
   "failure_slow": {"message": "This is taking longer than expected. Try again in a moment."},
+  "failure_guarded": {"message": "Safari opened this link in a protected mode where Musicless runs too slowly. Reload the page to remove the music."},
   "failure_engine": {"message": "Try reloading the page."},
   "failure_error": { "message": "Something went wrong." },
   "failure_audio": {"message": "The sound didn’t start. Try reloading the page."},
