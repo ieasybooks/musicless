@@ -131,7 +131,6 @@ background script kept the tab, frame and document that asked. The video reloads
 where it was, including when muted, only if the original document is still active
 in that frame; then the page focuses that tab and closes. If the tab has
 navigated elsewhere, the new page is left alone and the first-run page stays.
-In Safari the first button reads **Turn on and return to video** and does both.
 Neither focusing the tab nor messaging that document needs an extra permission.
 A video whose audio went by before Musicless was turned on is not
 shown as a failure: its dialog says "Musicless is on" and offers **Reload page**.

@@ -108,28 +108,20 @@ async function fromVideo(base) {
 }
 
 test("setup opened from a video returns to it, once that same document answers", async () => {
-  for (const [base, label, buttons] of [
-    ["chrome-extension://test/", "consent_accept", ["back"]],
-    ["safari-web-extension://test/", "consent_accept_return", ["accept", "back"]], // Safari: in the same tap
-  ]) {
+  for (const base of ["chrome-extension://test/", "safari-web-extension://test/"]) {
     const page = await fromVideo(base);
-    assert.equal(page.elements.get("accept").textContent, label);
-    assert.equal(page.elements.get("back").hidden, false);
     await page.handlers.accept();
-    assert.deepEqual(page.activated, buttons.includes("accept") ? [7] : [], base);
+    assert.deepEqual(page.activated, [], "turning Musicless on stays on the page, which says what to expect");
+    assert.equal(page.elements.get("back").hidden, false);
+    await page.handlers.back();
+    assert.deepEqual(page.activated, [7], base);
+    assert.deepEqual(page.forgotten, ["videoTab"]);
 
-    for (const button of buttons) {
-      const returned = await fromVideo(base);
-      await returned.handlers[button]();
-      assert.deepEqual(returned.activated, [7], base);
-      assert.deepEqual(returned.forgotten, ["videoTab"]);
-
-      const moved = await fromVideo(base);
-      moved.moveOn();
-      await moved.handlers[button]();
-      assert.deepEqual(moved.activated, [], "a different page later in the tab is left alone");
-      assert.deepEqual(moved.forgotten, ["videoTab"], "and no longer offered");
-    }
+    const moved = await fromVideo(base);
+    moved.moveOn();
+    await moved.handlers.back();
+    assert.deepEqual(moved.activated, [], "a different page later in the tab is left alone");
+    assert.deepEqual(moved.forgotten, ["videoTab"], "and no longer offered");
   }
 });
 

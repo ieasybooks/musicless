@@ -18,8 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same look and finishes setup.
 - Safari shows Musicless’s toolbar button in its own colours where Musicless
   is active, instead of painting it blue.
-- Safari: turning Musicless on from a video’s button goes straight back to that
-  video, which reloads where it was, instead of showing Back to the video first.
 - The Safari app needs iOS and iPadOS 26.2 or later.
 
 ### Fixed

@@ -70,14 +70,12 @@ onSiteAccessChanged((allowed) => {
   render();
 });
 $("accept").addEventListener("click", async () => {
-  const target = videoTab;
   const allowed = requestSiteAccess(); // first: Safari only prompts during the click
   await chrome.storage.sync.set({ consented: true });
   stored = { ...stored, consented: true };
   access = await allowed;
   denied = !access;
   render();
-  if (IN_SAFARI && access && target && target === videoTab) await returnToVideo(target);
 });
 // Safari: YouTube opens in this tab, not through the link, which on iPhone and
 // iPad may open the YouTube app, where Musicless cannot run.
@@ -92,7 +90,6 @@ $("open").addEventListener("click", (event) => {
 let videoTab = null;
 function offerBack(tab) {
   videoTab = Number.isInteger(tab?.id) && Number.isInteger(tab.frameId) && typeof tab.documentId === "string" ? tab : null;
-  $("accept").textContent = t(IN_SAFARI && videoTab ? "consent_accept_return" : "consent_accept");
   $("back").hidden = videoTab === null;
   $("open").hidden = videoTab !== null;
   $("doneText").hidden = videoTab !== null; // the one tab that matters is reloaded by the button
