@@ -19,15 +19,48 @@ const LEASH_SECONDS = 3;
 const FADE_SECONDS = 0.05;
 const LEASH_KEY = "musiclessLeash"; // capture.js reads it too
 
-function ensureAudioSession() {
-  // On iOS Safari, keep Web Audio playing even when the hardware silent
-  // switch is on or the video element is momentarily held.
-  if (!IN_SAFARI || !("audioSession" in navigator) || navigator.audioSession.type === "playback") return;
+// On iOS Safari, "playback" keeps Web Audio playing even when the hardware
+// silent switch is on or the video element is momentarily held.
+function setAudioSession(type) {
+  if (!IN_SAFARI || !("audioSession" in navigator) || navigator.audioSession.type === type) return;
   try {
-    navigator.audioSession.type = "playback";
+    navigator.audioSession.type = type;
   } catch {
     // Ignore if the browser disallows changing the audio session type.
   }
+}
+
+// While the session type is "playback", WebKit neither interrupts Web Audio nor
+// gives up the audio session when iOS suspends the page. iOS takes the session
+// anyway, and a page that comes back believing it still has it never asks for
+// it again: every AudioContext then says "running" while its clock stands
+// still. So what is paused in the background lets go of both first, and
+// resumeAudio() takes them back.
+let released = false;
+export function releaseSafariAudio() {
+  if (!IN_SAFARI || !context || context.state !== "running") return;
+  for (const video of document.querySelectorAll("video")) {
+    if (graphs.has(video) && !video.paused) return; // another video still plays through it
+  }
+  letGo(context);
+}
+
+function letGo(ctx) {
+  released = true;
+  setAudioSession("auto");
+  return ctx.suspend().catch(() => {});
+}
+
+// The same for a context found frozen, with the videos it plays paused: WebKit
+// gives up the audio session only once nothing plays. The context is kept the
+// first time, as a new one may need a click to start.
+const LET_GO_MS = 500; // a broken audio device may never answer
+export async function restartSafariAudio({ fresh = false } = {}) {
+  if (!IN_SAFARI || !context) return;
+  const ctx = context;
+  await Promise.race([letGo(ctx), new Promise((resolve) => setTimeout(resolve, LET_GO_MS))]);
+  if (ctx !== context || (fresh && refreshSafariAudio() !== ctx)) return;
+  resumeAudio();
 }
 
 function bindSafariOutput(graph, ctx) {
@@ -42,7 +75,7 @@ function bindSafariOutput(graph, ctx) {
 
 export function audioContext() {
   if (!context) {
-    ensureAudioSession();
+    setAudioSession("playback");
     context = new AudioContext({ latencyHint: "playback" });
     for (const type of ["pointerdown", "keydown", "touchend"]) {
       window.addEventListener(type, resumeAudio, { capture: true, passive: true });
@@ -57,7 +90,8 @@ export function audioContext() {
 // stale AudioContext and rebind every routed video's output gain to a fresh one.
 export function refreshSafariAudio() {
   if (!IN_SAFARI || !context) return context;
-  ensureAudioSession();
+  released = false;
+  setAudioSession("playback");
   let next;
   try {
     next = new AudioContext({ latencyHint: "playback" });
@@ -134,8 +168,9 @@ export function resumeAudio() {
     const previous = context;
     if (refreshSafariAudio() !== previous) return;
   }
-  if (context.state === "suspended" || context.state === "interrupted") {
-    ensureAudioSession();
+  if (released || context.state === "suspended" || context.state === "interrupted") {
+    released = false; // also while it is still being suspended: WebKit does one after the other
+    setAudioSession("playback");
     context.resume().catch(() => {});
   }
 }

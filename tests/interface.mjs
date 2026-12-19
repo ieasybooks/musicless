@@ -14,7 +14,9 @@ import { serve } from "./serve.mjs";
 const report = new Report(process.env.REPORT ?? "interface");
 const server = await serve(process.argv[2] ?? `${WORK}/media`, Number(process.env.PORT ?? 0));
 const origin = `http://127.0.0.1:${server.address().port}`;
-const playerURL = `${origin}/player.html?media=${process.env.MEDIA_SET ?? "synth"}&variant=webm-opus&muted=1&autoplay=1`;
+// Starting at once, the player could append cached audio on a reload before the
+// content script says that Musicless is on; YouTube's player takes far longer.
+const playerURL = `${origin}/player.html?media=${process.env.MEDIA_SET ?? "synth"}&variant=webm-opus&muted=1&autoplay=1&start=300`;
 const { browser, extensionId } = await launch({ consented: false });
 
 async function step(name, fn) {
@@ -122,10 +124,12 @@ try {
       await bringToFront(welcome);
       await welcome.click("#accept");
       await welcome.waitForSelector("#back", { visible: true });
-      await back(welcome);
+      await welcome.click("#back");
+      await welcome.waitForSelector("#open", { visible: true });
       await sleep(800);
       assert.equal(navigations, 0);
       assert.equal(await page.$eval("#draft", el => el.value), "Unsaved draft");
+      assert.equal(await welcome.$eval("#back", el => el.hidden), true, "setup stays, without the way back");
       await page.goBack({ waitUntil: "load" });
       await sleep(800);
       assert.equal(navigations, 1, "no reload should be left queued for the old document");

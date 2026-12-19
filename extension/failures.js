@@ -21,6 +21,8 @@ const policies = {
   // context that will not run, and only a new page gets a new one.
   audio: { action: "reload" },
   updated: { action: "reload" },
+  // Safari's Enhanced Security mode (script-speed.js): a reload leaves it.
+  guarded: { action: "reload" },
   // Worth trying again on this page.
   slow: { action: "retry" },
   error: { action: "retry", describe: false },

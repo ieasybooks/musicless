@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Safari setup is one switch in Safari Settings and one tap in Safari. Turning
+  Musicless on in Safari now also asks Safari for YouTube in a single prompt
+  (Always Allow), so nobody has to allow each YouTube site in Settings, and the
+  Musicless page comes forward in Safari until setup is done. The companion app
+  guides the first step, laid out like Apple’s own setup screens, and moves on
+  by itself once Musicless is on in Safari; the Musicless page in Safari has
+  the same look and finishes setup.
+- Safari shows Musicless’s toolbar button in its own colours where Musicless
+  is active, instead of painting it blue.
+- The Safari app needs iOS and iPadOS 26.2 or later.
+
+### Fixed
+
+- Safari on iPhone and iPad: a video no longer stays silent when you leave
+  Safari for a while and come back, or pause in the background and play again.
+- Safari on iPhone and iPad: a video no longer stops for good with “This is
+  taking longer than expected” when it played on in the background or waited
+  for its next part of audio.
+- Safari on iPhone and iPad: Back to the video returns to where the video was,
+  instead of its start.
+- Safari: a YouTube link opened from another app (including the companion
+  app’s Continue in Safari) runs in Safari’s Enhanced Security mode, where
+  Musicless is too slow. After a few seconds, Musicless now reloads the page,
+  which leaves that mode, instead of stopping after half a minute with “This is
+  taking longer than expected”.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

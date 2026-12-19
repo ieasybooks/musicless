@@ -177,6 +177,7 @@ export class Button {
     this.workingSince = null;
     this.source = null; // the video (its source URL) the first wait belongs to
     this.played = false; // its music has been removed at least once
+    this.leftAt = 0; // where the video was when its button opened setup
     this.host = null;
     this.marked = null; // [player, class]: YouTube's spinner shown for our wait, or hidden under the play button
     this.unseen = null; // YouTube's spinner, if it did not show when marked: ours is drawn instead
@@ -186,8 +187,10 @@ export class Button {
     keepKeys(this.el);
     this.el.addEventListener("click", trusted(() => {
       const status = this.session.status;
-      if (status === "setup") openWelcome();
-      else if (this.session.failure) this.openRecovery({ focus: true });
+      if (status === "setup") {
+        this.leftAt = this.video.currentTime;
+        openWelcome();
+      } else if (this.session.failure) this.openRecovery({ focus: true });
       else if (status === "blocked") {
         // What the tooltip says, "Restore original sound"; the click also lets
         // the page play sound, so the music is heard. The play button in the

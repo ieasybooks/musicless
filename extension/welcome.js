@@ -2,10 +2,20 @@
 // then what to expect, where the control is, and the one thing left to do.
 import { localizePage, localizeWithGlyph, t } from "./i18n.js";
 import { loadSettings, onSettingsChanged } from "./settings.js";
+import { IN_SAFARI, hasSiteAccess, onSiteAccessChanged, requestSiteAccess } from "./site-access.js";
 
-const IN_SAFARI = chrome.runtime.getURL("").startsWith("safari-web-extension:");
 const $ = (id) => document.getElementById(id);
 localizePage();
+// Safari draws the page as Apple draws setup screens, like the companion app
+// (pages.css), and words it as the second step of setup: the app's first turns
+// Musicless on in Safari's settings, and this page finishes it.
+if (IN_SAFARI) {
+  document.documentElement.classList.add("safari");
+  for (const element of document.querySelectorAll("[data-i18n-safari]")) {
+    element.textContent = t(element.dataset.i18nSafari);
+    element.hidden = false;
+  }
+}
 $("privacy").href = t("link_privacy_url");
 const brand = document.querySelector(".brand");
 let currentConsent = null;
@@ -33,15 +43,46 @@ function show(consented) {
   if (celebrate) $("doneHeading").focus();
 }
 
-function render({ consented, autoStart }) {
-  hint(autoStart);
-  show(consented);
+// Musicless is ready once the user turned it on and, in Safari, allowed it on
+// YouTube. Until then the page keeps its one button, which does both.
+let stored = null;
+let access = !IN_SAFARI;
+let denied = false; // Safari's prompt was declined
+function render() {
+  if (!stored) return;
+  show(stored.consented && access);
+  $("accessHint").hidden = access || denied;
+  $("accessDenied").hidden = !denied;
 }
-onSettingsChanged(render);
-loadSettings().then(render);
+function update(settings) {
+  stored = settings;
+  hint(settings.autoStart);
+  render();
+}
+onSettingsChanged(update);
+Promise.all([loadSettings(), hasSiteAccess()]).then(([settings, allowed]) => {
+  access = allowed;
+  update(settings);
+});
+onSiteAccessChanged((allowed) => {
+  access = allowed;
+  if (allowed) denied = false;
+  render();
+});
 $("accept").addEventListener("click", async () => {
+  const allowed = requestSiteAccess(); // first: Safari only prompts during the click
   await chrome.storage.sync.set({ consented: true });
-  show(true);
+  stored = { ...stored, consented: true };
+  access = await allowed;
+  denied = !access;
+  render();
+});
+// Safari: YouTube opens in this tab, not through the link, which on iPhone and
+// iPad may open the YouTube app, where Musicless cannot run.
+$("open").addEventListener("click", (event) => {
+  if (!IN_SAFARI) return;
+  event.preventDefault();
+  chrome.tabs.update({ url: $("open").href });
 });
 
 // Opened from a video's button: return to its tab and ask that same document
@@ -60,22 +101,20 @@ chrome.storage.session.get("videoTab").then(({ videoTab: tab }) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && "videoTab" in changes) offerBack(changes.videoTab.newValue);
 });
-$("back").addEventListener("click", async () => {
-  const target = videoTab;
-  chrome.storage.session.remove("videoTab");
-  try {
-    const tab = await chrome.tabs.update(target.id, { active: true });
-    await chrome.windows?.update?.(tab.windowId, { focused: true });
-    // Both IDs matter on Chrome/Firefox: a document alone can still be in the
-    // Back/Forward cache. Safari rejects specifying both frameId and documentId.
-    const targetOptions = IN_SAFARI
-      ? { documentId: target.documentId }
-      : { frameId: target.frameId, documentId: target.documentId };
-    await chrome.tabs.sendMessage(target.id, { type: "reload" }, targetOptions).catch(() => {});
-  } catch {
-    location.href = $("open").href; // the tab is gone: YouTube, here
-    return;
-  }
+$("back").addEventListener("click", () => returnToVideo(videoTab));
+
+// The video's document answers that it reloads where it was; then its tab comes
+// forward and this page closes. Without an answer the tab has moved on or is
+// gone: this page stays, and offers YouTube instead of the way back.
+async function returnToVideo({ id, frameId, documentId }) {
+  // Both IDs matter on Chrome/Firefox: a document alone can still be in the
+  // Back/Forward cache. Safari rejects specifying both frameId and documentId.
+  const options = IN_SAFARI ? { documentId } : { frameId, documentId };
+  const reloads = await chrome.tabs.sendMessage(id, { type: "reload" }, options).catch(() => false);
+  await chrome.storage.session.remove("videoTab");
+  if (!reloads) return;
+  const tab = await chrome.tabs.update(id, { active: true });
+  await chrome.windows?.update?.(tab.windowId, { focused: true });
   const self = await chrome.tabs.getCurrent();
-  if (self) chrome.tabs.remove(self.id);
-});
+  if (self) await chrome.tabs.remove(self.id);
+}
