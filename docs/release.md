@@ -224,7 +224,7 @@ dashboard.
 ## 8. Apple App Store (Safari for Mac, iPhone, and iPad)
 
 The Safari Web Extension is packaged as a universal macOS + iOS + iPadOS app
-in `safari/` (`com.ieasybooks.musicless`). The model and ONNX Runtime Web
+in `safari/` (`com.ieasybooks.musicless.safari`). The model and ONNX Runtime Web
 binaries are never committed to git; stage them before archiving in Xcode:
 
 ```sh

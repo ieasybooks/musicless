@@ -1,6 +1,6 @@
 # Apple App Store listing (Safari for Mac, iPhone, and iPad)
 
-Copy-paste metadata for App Store Connect (`com.ieasybooks.musicless`, universal
+Copy-paste metadata for App Store Connect (`com.ieasybooks.musicless.safari`, universal
 app for macOS 26.0 and iOS and iPadOS 26.2 or later). It states the same
 features, limits, and privacy guarantees as [store-listing.md](store-listing.md)
 and [store-listing.ar.md](store-listing.ar.md).
@@ -10,7 +10,7 @@ and [store-listing.ar.md](store-listing.ar.md).
 | Field | Value |
 | --- | --- |
 | App Name | `Musicless` (Arabic locale: `بلا موسيقى`) |
-| Bundle ID | `com.ieasybooks.musicless` (extension: `com.ieasybooks.musicless.Extension`) |
+| Bundle ID | `com.ieasybooks.musicless.safari` (extension: `com.ieasybooks.musicless.safari.Extension`) |
 | Primary Category | `Utilities` |
 | Secondary Category | `Productivity` (or `Entertainment`) |
 | Price | Free, no in-app purchases |
