@@ -272,11 +272,10 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
     **Continue in Safari**) in its Enhanced Security mode, where scripts run
     without a JIT and Musicless cannot remove music in time. If a video's first
     chunk is still missing after 4 s and a short loop runs at interpreter speed
-    (`script-speed.js`), the page asks the background page to load its tab
-    again where it was (`tabs.update`), which leaves that mode. Once per tab:
-    a page still that slow within 5 min of its reload (Lockdown Mode slows
-    every page) turns these reloads off until Safari quits, and a reload that is
-    refused or has not come within 5 s fails closed with **Reload page**.
+    (`script-speed.js`), the page asks the background page to reload its tab
+    (`tabs.reload`), which leaves that mode. Once per tab in 5 min: a page still
+    that slow after its reload (Lockdown Mode slows every page), or whose reload
+    has not come within 5 s, fails closed with **Reload page**.
   - WebKit's `SharedWorker` loader omits `safari-web-extension://` scheme
     handlers (`NSURLError -1002`), so Safari runs `model-worker.js` in a
     dedicated `Worker` per matching frame with shorter idle/background teardown
@@ -311,7 +310,7 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
 | `capture.js` → content script | `window.postMessage`, `musicless: "capture"` | `stream` (an id and its `blob:` URL), `closed`, `replay` (the audio kept so far, and whether some went by unkept), `event` (one new entry) | `capture-bus.js`: shapes, types, finite numbers, sizes |
 | `intent.js` → content script | a `musicless:playback-intent` event on the `<video>` | the page's own `play()` or `pause()` | `playback-intent.js`: a boolean, nothing else |
 | Content script ⇄ `safari-silence.js` (Safari) | `video.dataset` (`musiclessNativeSilence`, `musiclessUserMuted`) | native silence active flag and logical user mute state | `session.js` re-asserts native silence and `video.muted = true` from the isolated world |
-| Content script → service worker | `chrome.runtime.sendMessage` | `engine-token`, `open-welcome` | Only the extension's own scripts can send these |
+| Content script → service worker | `chrome.runtime.sendMessage` | `engine-token`, `open-welcome`, `leave-enhanced-security` (reload this tab; Safari) | Only the extension's own scripts can send these |
 | First-run page → originating document | `chrome.tabs.sendMessage`, scoped by frame and document IDs | `reload` | The content script queues a position-preserving reload for its visible video and acknowledges whether it was scheduled; a missing receiver never triggers a tab-wide reload |
 | Content script → hidden frame | `postMessage` to the extension's origin, with a port | `musicless-port` (the token) | `separator.js`: the token, one connection |
 | Hidden frame → tab worker | `Worker.postMessage` | `port` (the content script's port and one to the model), `shared-model-failed` | — |

@@ -14,7 +14,7 @@
 import { IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
 import { chunkIndex, chunkStart, OVERLAP_SAMPLES, RATE } from "./grid.js";
 import { createFailure } from "./failures.js";
-import { leaveEnhancedSecurity, reloadPage } from "./navigation.js";
+import { reloadPage } from "./navigation.js";
 import { PlaybackIntent } from "./playback-intent.js";
 import { scriptsRunSlowly } from "./script-speed.js";
 import { StretchedPlayback } from "./stretch.js";
@@ -547,7 +547,7 @@ export class Session {
   leaveGuarded() {
     this.leavingGuarded = performance.now();
     this.trace({ e: "guarded" });
-    leaveEnhancedSecurity(this.video.currentTime).then((reloading) => {
+    chrome.runtime.sendMessage({ type: "leave-enhanced-security" }).catch(() => false).then((reloading) => {
       if (!reloading && !this.stats.made) this.fail("guarded");
     });
   }

@@ -92,37 +92,24 @@ function engineToken() {
 // Safari opens a link from another app in Enhanced Security mode, where
 // Musicless is too slow to work (script-speed.js); a video's page that finds
 // itself there asks to be loaded again (session.js), and a load asked for here
-// leaves that mode. Once per tab in a few minutes: a page still that slow
-// after it will not be helped by more (Lockdown Mode slows every page), and
-// then no tab is reloaded again this Safari session; the page offers Reload page.
+// leaves that mode. Once per tab in a few minutes: a page still that slow after
+// it will not be helped by more (Lockdown Mode slows every page), and offers
+// Reload page. An embedded player's tab is another site's, and is left alone.
 const RELOADED_RECENTLY_MS = 5 * 60 * 1000;
-let leaving = Promise.resolve();
-function leaveEnhancedSecurity(sender, url) {
-  const next = leaving.then(async () => {
-    const tab = sender.tab?.id;
-    const from = sender.url ?? sender.tab?.url;
-    if (tab === undefined || sender.frameId !== 0 || !from || new URL(url).origin !== new URL(from).origin) return false;
-    const { guardedReloads = {}, guardedStays = false } = await chrome.storage.session.get(["guardedReloads", "guardedStays"]);
-    if (guardedStays) return false;
-    const now = Date.now();
-    if (now - (guardedReloads[tab] ?? -Infinity) < RELOADED_RECENTLY_MS) {
-      await chrome.storage.session.set({ guardedStays: true });
-      return false;
-    }
-    const recent = Object.entries(guardedReloads).filter(([, at]) => now - at < RELOADED_RECENTLY_MS);
-    await chrome.storage.session.set({ guardedReloads: { ...Object.fromEntries(recent), [tab]: now } });
-    // After the answer, which the page would not get once it is gone.
-    setTimeout(() => chrome.tabs.update(tab, { url }).catch(() => {}));
-    return true;
-  });
-  leaving = next.catch(() => {});
-  return next.catch(() => false);
+async function leaveEnhancedSecurity({ tab, frameId }) {
+  const key = `leftEnhancedSecurity:${tab.id}`;
+  const { [key]: last = 0 } = await chrome.storage.session.get(key);
+  if (frameId !== 0 || Date.now() - last < RELOADED_RECENTLY_MS) return false;
+  await chrome.storage.session.set({ [key]: Date.now() });
+  // After the answer, which the page would not get once it is gone.
+  setTimeout(() => chrome.tabs.reload(tab.id).catch(() => {}));
+  return true;
 }
 
 // Only the extension's own scripts can send these (pages cannot reach it).
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "leave-enhanced-security") {
-    leaveEnhancedSecurity(sender, message.url).then(sendResponse);
+    leaveEnhancedSecurity(sender).then(sendResponse, () => sendResponse(false));
     return true;
   }
   if (message?.type === "open-welcome") {

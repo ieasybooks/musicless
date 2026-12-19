@@ -257,7 +257,7 @@ test("a new source gets a fresh hold deadline", () => {
   assert.equal(session.failure?.reason, "slow");
 });
 
-test("Safari: a first chunk that is not there after 4 s in Enhanced Security mode has the tab loaded again, where it was", async () => {
+test("Safari: a first chunk that is not there after 4 s in Enhanced Security mode has the tab loaded again", async () => {
   const { session, env, reloads, advance } = sessionSandbox({ safari: true, slowScripts: true, video: { currentTime: 75.6 } });
   assert.equal(session.intent.held, true, "held for the first chunk");
   advance(3500);
@@ -267,7 +267,7 @@ test("Safari: a first chunk that is not there after 4 s in Enhanced Security mod
   session.tick();
   session.tick();
   await flush();
-  assert.deepEqual(plain(env.messages), [{ type: "leave-enhanced-security", url: "https://www.youtube.com/watch?v=abc&t=75s" }], "asked once");
+  assert.deepEqual(plain(env.messages), [{ type: "leave-enhanced-security" }], "asked once");
   assert.equal(session.failure, null, "the page waits for its reload");
   assert.equal(reloads.length, 0, "the background page loads it, not the page itself");
 
