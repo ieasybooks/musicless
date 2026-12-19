@@ -144,7 +144,7 @@ Musicless is an independent project and is not affiliated with or endorsed by Yo
 
 Select **"No, we do not collect data from this app"** (**Data Not Collected**):
 - Audio is processed transiently in browser/device memory and never leaves the device.
-- Settings (`autoStart`, `consented`) stay in Safari Web Extension storage (`chrome.storage.sync`), an internal random handshake token stays in `chrome.storage.local`, and the temporary originating-tab pointer for **Back to the video** (`videoTab`) and a count of how often setup was brought forward (`setupNudges`) stay in `chrome.storage.session`, which Safari clears when it quits. None of these are accessible to the developer.
+- Settings (`autoStart`, `consented`) stay in Safari Web Extension storage (`chrome.storage.sync`), an internal random handshake token stays in `chrome.storage.local`, and the temporary originating-tab pointer for **Back to the video** (`videoTab`), when setup may next be brought forward (`nudgeAfter`, `nudgeWait`) and which tabs were just reloaded (`leftEnhancedSecurity:<tab id>`) stay in `chrome.storage.session`, which Safari clears when it quits. None of these are accessible to the developer.
 - No analytics, crash SDKs, advertising SDKs, accounts, or backend servers.
 
 ---
@@ -174,7 +174,7 @@ How to test on macOS:
 How to test on iOS / iPadOS:
 1. Open Musicless and tap "Open Settings" (or go to Settings → Apps → Safari → Extensions → Musicless).
 2. Turn on "Allow Extension", then return to Musicless, which now shows "Musicless is on in Safari".
-3. Tap "Continue in Safari". Safari shows the Musicless welcome page. Tap "Turn on Musicless", then "Always Allow" when Safari asks once for access to m.youtube.com, youtube-nocookie.com, and youtube.com. The page then shows "You’re all set".
+3. Tap "Continue in Safari". Safari shows the Musicless welcome page (if YouTube shows instead, switch to the Musicless tab). Tap "Turn on Musicless", then "Always Allow" when Safari asks once for access to m.youtube.com, youtube-nocookie.com, and youtube.com. The page then shows "You’re all set".
 4. Tap "Open YouTube" and test with https://m.youtube.com/watch?v=nr5Pj6GQL2o. Playback starts with background music reduced and voices kept. Tap the crossed-out note button to toggle original sound.
 
 Technical & policy notes:

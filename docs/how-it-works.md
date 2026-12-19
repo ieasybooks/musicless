@@ -37,7 +37,7 @@ video plays, and plays them in place of the original track.
 | `player-glyph.js` | Geometry shared by the player button and the static glyph generator in `tools/icons.mjs`. |
 | `grid.js` | The model's numbers and the fixed window grid, shared by both sides (`tests/reference.py` mirrors them). |
 | `stretch.js`, `third_party/soundtouch` | Pitch-preserving time-stretch for speeds other than 1x, made a slice at a time from where playback is. |
-| `popup.*`, `welcome.*`, `background.js`, `settings.js`, `site-access.js` | The toolbar popup, the first-run page, and the stored values: the automatic-removal setting and whether the user chose **Turn on Musicless** (`chrome.storage.sync`), the frame's token (`chrome.storage.local`), and the tab/frame/document identifiers for **Back to the video**, cleared on return or browser-session end, and in Safari how often setup was brought forward (`chrome.storage.session`). `site-access.js` asks Safari to allow Musicless on YouTube (Browser quirks). |
+| `popup.*`, `welcome.*`, `background.js`, `settings.js`, `site-access.js` | The toolbar popup, the first-run page, and the stored values: the automatic-removal setting and whether the user chose **Turn on Musicless** (`chrome.storage.sync`), the frame's token (`chrome.storage.local`), and the tab/frame/document identifiers for **Back to the video**, cleared on return or browser-session end, and in Safari when setup may next be brought forward and which tabs were just loaded again to leave Enhanced Security mode (`chrome.storage.session`). `site-access.js` asks Safari to allow Musicless on YouTube (Browser quirks). |
 
 ## Where to make a change
 
@@ -295,9 +295,11 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
     Musicless is set up only once both are done. Until then, `background.js`
     brings the first-run page forward when the user opens a tab (the companion
     app's **Continue in Safari** opens YouTube in one) or Safari starts the
-    event page, at most twice per Safari session (`setupNudges`). The companion
-    app only guides turning the extension on in Safari's settings, which Safari
-    reports to it, then sends the user on to Safari.
+    event page. After a tab brought it forward, it waits a minute before the next
+    one does, then two, four and so on, up to an hour, until Safari quits
+    (`nudgeAfter`, `nudgeWait`). The companion app only guides turning the
+    extension on in Safari's settings, which Safari reports to it, then sends the
+    user on to Safari.
   - Safari paints a grayscale toolbar icon in the system accent colour wherever
     the extension is active, so the toolbar icons draw the note in a slightly
     warmer paper (`#f4ebdb`, `tools/icons.mjs`) that Safari shows as it is.

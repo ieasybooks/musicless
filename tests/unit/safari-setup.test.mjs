@@ -60,7 +60,7 @@ test("site access believes what Safari allows, not only what it answers", async 
 async function background({ base = SAFARI, consented = false, access = false, tabs = [], active = null, startup = false, wokenBy = null } = {}) {
   let onCreated, onInstalled, failures = 0;
   const addresses = new Map(tabs.map((tab) => [tab.id, tab.url]));
-  let activeTab = active, opens = 100;
+  let activeTab = active, opens = 100, now = 1_000_000;
   const session = {}, opened = [];
   load("background.js", {
     chrome: {
@@ -91,6 +91,7 @@ async function background({ base = SAFARI, consented = false, access = false, ta
       },
     },
     setTimeout: (fn, ms, ...args) => setImmediate(fn, ...args), clearTimeout: clearImmediate,
+    Date: { now: () => now },
   });
   if (wokenBy) onCreated({ windowId: 1, ...wokenBy });
   // Safari starts this page: its own nudge runs first. Tests of new tabs begin
@@ -107,19 +108,28 @@ async function background({ base = SAFARI, consented = false, access = false, ta
     activate: (id) => { activeTab = id; },
     install: async (reason) => { onInstalled({ reason }); await flush(10); },
     failNextOpen: () => { failures = 1; },
+    advance: (minutes) => { now += minutes * 60_000; },
     listening: () => onCreated !== undefined,
-    opened, session,
+    opened,
   };
 }
 
-test("until Musicless is ready in Safari, a new tab brings the welcome page forward, twice per Safari session", async () => {
+test("until Musicless is ready in Safari, a new tab brings the welcome page forward, less and less often", async () => {
   const env = await background({ tabs: [{ id: 3, url: `${SAFARI}welcome.html` }] });
-  await env.create({ id: 9 });
+  let id = 10;
+  const opensSetup = async () => {
+    const before = env.opened.length;
+    await env.create({ id: ++id });
+    return env.opened.length > before;
+  };
+  assert.equal(await opensSetup(), true);
   assert.deepEqual(env.opened, [["focus", 3]]);
-  await env.create({ id: 10 }); // the user went back to the app and continued in Safari again
-  assert.deepEqual(env.opened, [["focus", 3], ["focus", 3]]);
-  await env.create({ id: 11 });
-  assert.equal(env.opened.length, 2, "not again this session");
+  for (const minutes of [1, 2, 4, 8, 16, 32, 60, 60]) {
+    env.advance(minutes - 0.5);
+    assert.equal(await opensSetup(), false, `not within ${minutes} min`);
+    env.advance(0.5);
+    assert.equal(await opensSetup(), true, `again after ${minutes} min`);
+  }
 
   const closed = await background();
   await closed.create({ id: 9 });
@@ -130,7 +140,6 @@ test("tabs that open together bring the welcome page forward once", async () => 
   const env = await background();
   await Promise.all([env.create({ id: 9 }), env.create({ id: 10 })]);
   assert.deepEqual(env.opened, [["create", `${SAFARI}welcome.html`]]);
-  assert.equal(env.session.setupNudges, 1);
 });
 
 test("the welcome page's own tabs are no reason to nudge", async () => {
@@ -138,7 +147,8 @@ test("the welcome page's own tabs are no reason to nudge", async () => {
   await env.create({ id: 5, url: `${SAFARI}welcome.html` });
   await env.create({ id: 6, openerTabId: 3 }); // its privacy link
   assert.deepEqual(env.opened, []);
-  assert.equal(env.session.setupNudges, undefined, "both nudges are kept for the user's tabs");
+  await env.create({ id: 7 });
+  assert.deepEqual(env.opened, [["focus", 3]], "and the user's next tab does not wait for it");
 
   // Safari had put the background page to sleep, and the link's tab wakes it.
   const asleep = await background({ startup: true, tabs: [{ id: 3, url: `${SAFARI}welcome.html` }], active: 6, wokenBy: { id: 6, openerTabId: 3 } });
@@ -152,7 +162,6 @@ test("tabs that open while the welcome page is in front leave it there", async (
   env.activate(3); // Safari's blank tab for the new window, behind the welcome page
   await created;
   assert.deepEqual(env.opened, []);
-  assert.equal(env.session.setupNudges, undefined);
 });
 
 test("a welcome page that did not open is not counted", async () => {
@@ -161,14 +170,15 @@ test("a welcome page that did not open is not counted", async () => {
   await env.create({ id: 9 });
   assert.deepEqual(env.opened, []);
   await env.create({ id: 10 });
-  assert.deepEqual(env.opened, [["create", `${SAFARI}welcome.html`]]);
-  assert.equal(env.session.setupNudges, 1);
+  assert.deepEqual(env.opened, [["create", `${SAFARI}welcome.html`]], "the next tab tries again at once");
 });
 
 test("when Safari starts without an install event, the welcome page opens, unless it is in front", async () => {
   const cold = await background({ startup: true });
   assert.deepEqual(cold.opened, [["create", `${SAFARI}welcome.html`]]);
-  assert.equal(cold.session.setupNudges, 1);
+
+  await cold.create({ id: 9 }); // Continue in Safari, right after turning Musicless on
+  assert.deepEqual(cold.opened.at(-1), ["focus", 101], "it does not use up the reminder for the app's tab");
 
   const shown = await background({ startup: true, tabs: [{ id: 3, url: `${SAFARI}welcome.html` }], active: 3 });
   assert.deepEqual(shown.opened, []);

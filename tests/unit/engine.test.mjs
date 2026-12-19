@@ -396,7 +396,7 @@ test("background.js seeds engineToken and opens welcome on install even when chr
       tabs: { onCreated: { addListener() {} }, query: async () => [], create: async (info) => { created.push(info.url); } },
     },
     crypto: { randomUUID: () => "seeded-token" },
-    setTimeout() {}, // Safari's own nudge (safari-setup.test.mjs) waits here
+    setTimeout() {}, clearTimeout() {}, // Safari's own nudge (safari-setup.test.mjs) waits here
   });
   onInstalled({ reason: "install" });
   await flush();

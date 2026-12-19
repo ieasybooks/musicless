@@ -28,34 +28,36 @@ async function readyInSafari() {
 // user opens a tab (the companion app's "Continue in Safari" opens YouTube in
 // one, where Musicless cannot run yet), and when Safari starts this page: an
 // iPhone can turn the extension on while Safari is closed, and Safari then
-// opens with the app's tab already there and no install event. At most twice
-// per Safari session: for the app's tab, and once more if the user continues
-// in Safari again. A tab that opens while the welcome page is in front (Safari
-// opens a window for it when none is open), or from it (its privacy link),
-// leaves it there.
-let nudges = Promise.resolve();
-function nudge(tab) {
-  // One at a time, so tabs that open together bring the page forward once.
-  nudges = nudges.then(async () => {
-    const { setupNudges = 0 } = await chrome.storage.session.get("setupNudges");
-    if (setupNudges >= 2 || await readyInSafari()) return;
-    // Only the extension's own pages are looked up: asking Safari about a
-    // YouTube tab would make it ask the user for YouTube.
-    const welcome = await chrome.tabs.query({ url: chrome.runtime.getURL("welcome.html") });
-    const inFront = ({ id, active, windowId }) =>
-      id === tab?.id || id === tab?.openerTabId || (active && (!tab || windowId === tab.windowId));
-    if (welcome.some(inFront)) return;
-    await openWelcome();
-    await chrome.storage.session.set({ setupNudges: setupNudges + 1 });
-  }).catch(() => {});
+// opens with the app's tab already there and no install event. A user who puts
+// setup off is asked less and less: not again for a minute, then two, four and
+// so on, up to an hour, until Safari quits. Only a tab starts that wait: with
+// Safari open, this page starts as the extension is turned on, right before the
+// app's tab. A tab that opens while the welcome page is in front (Safari opens a
+// window for it when none is open), or from it (its privacy link), leaves it there.
+const NUDGE_AGAIN_MS = 60 * 1000;
+const NUDGE_LIMIT_MS = 60 * 60 * 1000;
+async function nudge(tab) {
+  const { nudgeAfter = 0, nudgeWait = NUDGE_AGAIN_MS } = await chrome.storage.session.get(["nudgeAfter", "nudgeWait"]);
+  if (Date.now() < nudgeAfter || await readyInSafari()) return;
+  // Only the extension's own pages are looked up: asking Safari about a
+  // YouTube tab would make it ask the user for YouTube.
+  const welcome = await chrome.tabs.query({ url: chrome.runtime.getURL("welcome.html") });
+  const inFront = ({ id, active, windowId }) =>
+    id === tab?.id || id === tab?.openerTabId || (active && (!tab || windowId === tab.windowId));
+  if (welcome.some(inFront)) return;
+  await openWelcome();
+  if (tab) await chrome.storage.session.set({ nudgeAfter: Date.now() + nudgeWait, nudgeWait: Math.min(nudgeWait * 2, NUDGE_LIMIT_MS) });
+}
+// A new tab gets its address a moment later, and a starting Safari its window.
+// Tabs that open together, or that woke this page, count once.
+let nudging;
+function nudgeSoon(tab) {
+  clearTimeout(nudging);
+  nudging = setTimeout(() => nudge(tab).catch(() => {}), 1000);
 }
 if (IN_SAFARI) {
-  // A new tab gets its address a moment later, and a starting Safari its window.
-  const starting = setTimeout(nudge, 1000);
-  chrome.tabs.onCreated.addListener((tab) => {
-    clearTimeout(starting); // a tab that woke this page is judged on its own
-    setTimeout(nudge, 1000, tab);
-  });
+  nudgeSoon();
+  chrome.tabs.onCreated.addListener(nudgeSoon);
 }
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
