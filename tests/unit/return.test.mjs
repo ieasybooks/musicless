@@ -19,13 +19,13 @@ function returning(videos) {
     chrome: { runtime: { onMessage: { addListener: (handler) => { receive = handler; } } } },
     setTimeout: (fn) => scheduled.push(fn),
   }, { expose: ["controllers"] });
-  for (const video of videos) controllers.set(video, { video, session: { failure: null, attached: false } });
+  for (const video of videos) controllers.set(video, { video, session: { failure: null, attached: false }, button: { leftAt: 42.3 } });
   receive({ type: "reload" }, {}, (reply) => events.push(["reply", reply]));
   return { events, scheduled };
 }
 
-const video = (visible = true) => ({
-  currentTime: 75.6, muted: true,
+const video = (visible = true, currentTime = 75.6) => ({
+  currentTime, muted: true,
   getBoundingClientRect: () => ({ width: visible ? 640 : 0, height: visible ? 360 : 0 }),
 });
 
@@ -35,6 +35,12 @@ test("returning queues a position-preserving reload before missed capture is dis
   assert.deepEqual(events, [["reply", true]], "the acknowledgment reaches setup before navigation");
   scheduled[0]();
   assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=75s"]);
+});
+
+test("returning to a video that YouTube emptied in its hidden tab reloads where it was when setup opened", () => {
+  const { events, scheduled } = returning([video(true, 0)]);
+  scheduled[0]();
+  assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=42s"]);
 });
 
 test("returning ignores hidden players and does not claim a reload when no visible video remains", () => {

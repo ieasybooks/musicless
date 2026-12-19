@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safari on iPhone and iPad: a video no longer stops for good with “This is
   taking longer than expected” when it played on in the background or waited
   for its next part of audio.
+- Safari on iPhone and iPad: Back to the video returns to where the video was,
+  instead of its start.
 - Safari: a YouTube link opened from another app (including the companion
   app’s Continue in Safari) runs in Safari’s Enhanced Security mode, where
   Musicless is too slow. After a few seconds, Musicless now reloads the page,

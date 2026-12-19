@@ -199,11 +199,13 @@ onSettingsChanged(applyConsent);
 
 // The first-run page returns to the document that opened it. Reload its visible
 // video where it is now, even if muted audio has not reported a missed capture.
+// YouTube on iPhone empties the video of a tab that is left, so its clock is
+// back at 0: then where it was when its button opened setup.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "reload") return;
   const current = [...controllers.values()].find(({ video }) => hasBox(video));
   // Queue the reload so its acknowledgment arrives before navigation cuts it off.
-  if (current) setTimeout(() => reloadPage(current.video.currentTime));
+  if (current) setTimeout(() => reloadPage(current.video.currentTime || current.button?.leftAt));
   sendResponse(!!current);
 });
 

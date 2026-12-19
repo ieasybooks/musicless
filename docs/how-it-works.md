@@ -128,9 +128,11 @@ keeps only format headers, no session routes or separates anything, and the
 button on the player ("Turn on Musicless", the note with a small dot) opens the
 first-run page. Opened that way, it ends with **Back to the video**: the
 background script kept the tab, frame and document that asked. The video reloads
-where it was, including when muted, only if the original document is still active
-in that frame; then the page focuses that tab and closes. If the tab has
-navigated elsewhere, the new page is left alone and the first-run page stays.
+where it was (on iPhone, YouTube empties the video of a tab that is left, so where
+it was when its button was tapped), including when muted, only if the original
+document is still active in that frame; then the page focuses that tab and
+closes. If the tab has navigated elsewhere, the new page is left alone and the
+first-run page stays.
 Neither focusing the tab nor messaging that document needs an extra permission.
 A video whose audio went by before Musicless was turned on is not
 shown as a failure: its dialog says "Musicless is on" and offers **Reload page**.
