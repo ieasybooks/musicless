@@ -31,7 +31,7 @@ const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not co
 const UNKNOWN_SOURCE_MS = 2000;
 const STALL_MS = 400; // playing, but the clock has not moved for this long
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
-const MAX_CTX_REFRESHES = 2; // fail closed if restarted contexts stay frozen
+const MAX_AUDIO_RESTARTS = 2; // fail closed if restarted contexts stay frozen
 // Safari's ManagedMediaSource lets the player load up to 30 s ahead, then not
 // again until less than 10 s is left: less than a whole window. A video held for
 // the rest of one would never get it, so near the end of the audio it has, the
@@ -101,7 +101,7 @@ export class Session {
     this.lastClock = -1;
     this.lastClockChange = 0;
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
-    this.ctxRefreshes = 0;
+    this.audioRestarts = 0;
     this.restarting = false; // its frozen AudioContext is being restarted
     this.leavingGuarded = null; // when a reload out of Enhanced Security mode was asked for
     this.ticks = 0;
@@ -243,7 +243,7 @@ export class Session {
     this.holdStarted = performance.now(); // a hold carried over from before gets a fresh deadline
     this.blockedClick = null;
     this.engineLosses = 0;
-    this.ctxRefreshes = 0;
+    this.audioRestarts = 0;
     const url = this.sourceUrl;
     this.stats.started = performance.now();
     if (!url || !this.settings.consented) return; // nothing loaded yet, or nothing may be read yet
@@ -558,7 +558,7 @@ export class Session {
     this.restarting = true;
     this.hold();
     this.update();
-    restartSafariAudio({ fresh: this.ctxRefreshes > 1 }).then(() => {
+    restartSafariAudio({ fresh: this.audioRestarts > 1 }).then(() => {
       this.restarting = false;
       this.tick();
     });
@@ -719,14 +719,14 @@ export class Session {
         if (IN_SAFARI && this.sources.size && this.graph.ctx.state === "running") {
           const ctxTime = this.graph.ctx.currentTime;
           if (!this.ctxClock || this.ctxClock.context !== this.graph.ctx || this.ctxClock.time !== ctxTime) {
-            if (this.ctxClock?.context === this.graph.ctx && ctxTime > this.ctxClock.time) this.ctxRefreshes = 0;
+            if (this.ctxClock?.context === this.graph.ctx && ctxTime > this.ctxClock.time) this.audioRestarts = 0;
             this.ctxClock = { context: this.graph.ctx, time: ctxTime, at: now, media: video.currentTime };
           } else if (now - this.ctxClock.at >= FROZEN_CTX_MS && video.currentTime > this.ctxClock.media + 0.25) {
-            if (this.ctxRefreshes >= MAX_CTX_REFRESHES) {
+            if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
               this.fail("audio", "the audio clock stopped");
               return;
             }
-            this.ctxRefreshes++;
+            this.audioRestarts++;
             this.restartAudio();
             return;
           }

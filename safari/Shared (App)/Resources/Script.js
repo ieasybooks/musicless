@@ -62,7 +62,7 @@ const COPY = {
             mac: "لم تُفتح إعدادات Safari. اتبع المسار أعلاه."
         },
         onTitle: "تم تفعيل «بلا موسيقى» في Safari",
-        onText: "تابع في Safari. في المرة الأولى، سيطلب منك «بلا موسيقى» السماح له بالعمل على YouTube.",
+        onText: "تابع في Safari. في المرة الأولى، سيطلب منك ملحق «بلا موسيقى» السماح له بالعمل على YouTube.",
         continueInSafari: "المتابعة في Safari",
         linkFallback: "افتح Safari واذهب إلى youtube.com.",
         version: version => `الإصدار ${version}`
@@ -72,14 +72,13 @@ const COPY = {
 const $ = id => document.getElementById(id);
 
 function render({ platform, lang, enabled, settingsFailed, safariFailed, version }) {
-    const strings = COPY[lang === "ar" ? "ar" : "en"];
-    const os = platform === "mac" ? "mac" : "ios";
+    const strings = COPY[lang];
 
-    document.documentElement.lang = lang === "ar" ? "ar" : "en";
+    document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
     document.title = strings.title;
     document.body.classList.remove("platform-mac", "platform-ios");
-    document.body.classList.add(`platform-${os}`);
+    document.body.classList.add(`platform-${platform}`);
 
     $("title").textContent = strings.title;
     $("subtitle").textContent = strings.subtitle;
@@ -94,11 +93,11 @@ function render({ platform, lang, enabled, settingsFailed, safariFailed, version
     $("step-enable").hidden = on;
     $("enable-count").textContent = strings.stepCount;
     $("enable-title").textContent = strings.enableTitle;
-    $("enable-text").textContent = strings.enableText[os];
-    $("enable-path").textContent = strings.enablePath[os];
+    $("enable-text").textContent = strings.enableText[platform];
+    $("enable-path").textContent = strings.enablePath[platform];
     // The iPhone shortcut can land on the first page of Settings, so the path stays in view there.
-    $("enable-path").hidden = os === "mac" && !settingsFailed;
-    $("settings-failed").textContent = strings.settingsFailed[os];
+    $("enable-path").hidden = platform === "mac" && !settingsFailed;
+    $("settings-failed").textContent = strings.settingsFailed[platform];
     $("settings-failed").hidden = on || !settingsFailed;
 
     // Then on to Safari, for whatever is left there.
@@ -110,7 +109,7 @@ function render({ platform, lang, enabled, settingsFailed, safariFailed, version
     // brings the Musicless page forward in place of YouTube, so the same Safari
     // button finishes setup and, after that, starts watching. While Safari cannot
     // say whether Musicless is on, both show.
-    $("open-settings").textContent = strings.openSettings[os];
+    $("open-settings").textContent = strings.openSettings[platform];
     $("open-settings").hidden = on;
     $("open-safari").textContent = strings.continueInSafari;
     $("open-safari").hidden = enabled === false;

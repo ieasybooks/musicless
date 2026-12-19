@@ -7,7 +7,6 @@
 // only when it is needed.
 const SLOW_LOOP_MS = 20;
 let slow = null;
-let sink = 0; // the loop's result, kept so that the loop is not dropped
 
 export function scriptsRunSlowly() {
   if (slow === null) {
@@ -18,7 +17,6 @@ export function scriptsRunSlowly() {
       for (let i = 0; i < 2e6; i++) x = (Math.imul(x, 1664525) + 1013904223) | 0;
       best = Math.min(best, performance.now() - start);
     }
-    sink ^= x;
     slow = best > SLOW_LOOP_MS;
   }
   return slow;

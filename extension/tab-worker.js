@@ -430,7 +430,6 @@ async function separate(stream, job) {
   const frames = stream.frames.slice(job.range[0], job.range[1] + 1); // before anything can change the list
   const print = fingerprint(frames);
   const windowStart = chunkStart(job.k);
-  const end = Math.min(streamEnd(stream), job.cut);
   const decoded = await decodeWindow(stream, frames, windowStart);
   const [left, right] = decoded.channels;
   // Before the captured run (after a seek) and past the media's end the window
@@ -440,8 +439,8 @@ async function separate(stream, job) {
     left.fill(0, 0, Math.min(runStart, WINDOW_SAMPLES));
     right.fill(0, 0, Math.min(runStart, WINDOW_SAMPLES));
   }
-  if (Number.isFinite(end)) {
-    const cut = Math.max(0, Math.round((end - windowStart) * RATE));
+  if (Number.isFinite(job.cut)) {
+    const cut = Math.max(0, Math.round((job.cut - windowStart) * RATE));
     left.fill(0, Math.min(cut, WINDOW_SAMPLES));
     right.fill(0, Math.min(cut, WINDOW_SAMPLES));
   }

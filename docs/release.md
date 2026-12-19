@@ -252,7 +252,9 @@ and `Info.plist`, so incremental copies do not `--delete`).
 3. Verify the uploaded build through **TestFlight** on Mac, iPhone, and iPad
    (from a fresh install: Open Settings, or Open Safari Settings on Mac, turn the
    extension on, Continue in Safari, Turn on Musicless and Always Allow; then
-   check Watch, Short, Embed, Silent mode, fullscreen, and multi-tab return).
+   check Watch, Short, Embed, Silent mode, fullscreen, and multi-tab return, a
+   YouTube link opened from another app, and leaving Safari for a minute and
+   coming back while a video plays).
 4. Fill in App Store Connect using [app-store-listing.md](app-store-listing.md)
    (English + Arabic copy, **Data Not Collected** privacy label, screenshots,
    and App Review Notes) and submit for review.

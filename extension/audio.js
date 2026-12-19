@@ -19,12 +19,12 @@ const LEASH_SECONDS = 3;
 const FADE_SECONDS = 0.05;
 const LEASH_KEY = "musiclessLeash"; // capture.js reads it too
 
-function ensureAudioSession() {
-  // On iOS Safari, keep Web Audio playing even when the hardware silent
-  // switch is on or the video element is momentarily held.
-  if (!IN_SAFARI || !("audioSession" in navigator) || navigator.audioSession.type === "playback") return;
+// On iOS Safari, "playback" keeps Web Audio playing even when the hardware
+// silent switch is on or the video element is momentarily held.
+function setAudioSession(type) {
+  if (!IN_SAFARI || !("audioSession" in navigator) || navigator.audioSession.type === type) return;
   try {
-    navigator.audioSession.type = "playback";
+    navigator.audioSession.type = type;
   } catch {
     // Ignore if the browser disallows changing the audio session type.
   }
@@ -47,13 +47,7 @@ export function releaseSafariAudio() {
 
 function letGo(ctx) {
   released = true;
-  if ("audioSession" in navigator) {
-    try {
-      navigator.audioSession.type = "auto";
-    } catch {
-      // As in ensureAudioSession().
-    }
-  }
+  setAudioSession("auto");
   return ctx.suspend().catch(() => {});
 }
 
@@ -81,7 +75,7 @@ function bindSafariOutput(graph, ctx) {
 
 export function audioContext() {
   if (!context) {
-    ensureAudioSession();
+    setAudioSession("playback");
     context = new AudioContext({ latencyHint: "playback" });
     for (const type of ["pointerdown", "keydown", "touchend"]) {
       window.addEventListener(type, resumeAudio, { capture: true, passive: true });
@@ -97,7 +91,7 @@ export function audioContext() {
 export function refreshSafariAudio() {
   if (!IN_SAFARI || !context) return context;
   released = false;
-  ensureAudioSession();
+  setAudioSession("playback");
   let next;
   try {
     next = new AudioContext({ latencyHint: "playback" });
@@ -176,7 +170,7 @@ export function resumeAudio() {
   }
   if (released || context.state === "suspended" || context.state === "interrupted") {
     released = false; // also while it is still being suspended: WebKit does one after the other
-    ensureAudioSession();
+    setAudioSession("playback");
     context.resume().catch(() => {});
   }
 }
