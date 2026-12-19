@@ -757,6 +757,9 @@ test("in Safari, a video near the end of its audio takes a short chunk, plays it
   at(second + 8.75);
   await flush();
   assert.equal(video.paused, true, "held before the silence past the cut");
+  advance(250);
+  session.tick();
+  assert.equal(engine.wants().at(-1).short, true, "held there, it goes on asking for the part that is there");
   deliver(chunk(1));
   await flush();
   assert.equal(video.paused, false, "the whole chunk plays on");

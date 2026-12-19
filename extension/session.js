@@ -647,10 +647,11 @@ export class Session {
       if (!chunk || chunk.short) want.push({ k: i, from: i === k ? Math.max(0, time - 0.25) : chunkStart(i) });
     }
     const playing = this.intent.wantsPlay && !video.ended;
-    // Where the audio made so far ends, if that is near or the video waits there.
-    const end = want.length ? Math.max(time, this.chunks.get(want[0].k)?.cut ?? chunkStart(want[0].k)) : Infinity;
-    const short = IN_SAFARI && playing &&
-      (this.intent.held ? performance.now() - this.holdStarted > SHORT_HOLD_MS : time < end && time > end - SHORT_LEAD);
+    // Where the audio made so far ends. Near it, a video that is held there goes
+    // on asking for the part that is there; held elsewhere, it waits first.
+    const end = want.length ? this.chunks.get(want[0].k)?.cut ?? chunkStart(want[0].k) : Infinity;
+    const short = IN_SAFARI && playing && ((time < end && time > end - SHORT_LEAD) ||
+      (this.intent.held && performance.now() - this.holdStarted > SHORT_HOLD_MS));
     const key = want.map((w) => w.k).join();
     const asked = this.requested;
     if (!asked || forget.length || key !== asked.key || playing !== asked.playing || short !== asked.short || !Object.is(video.duration, asked.duration) ||

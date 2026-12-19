@@ -471,6 +471,24 @@ test("other audio over a short chunk drops it at once", async () => {
   assert.deepEqual(w.changed(), [[0]]);
 });
 
+test("other audio where a short chunk's audio was removed drops it too; the same audio does not", async () => {
+  for (const other of [false, true]) {
+    const w = workerSandbox();
+    w.start();
+    w.ready();
+    w.stream(1);
+    w.feed(1, 8);
+    w.want(1, [{ k: 0, from: 0 }], { short: true });
+    await w.advance();
+    w.answer();
+    await w.advance();
+    w.entry(1, { kind: "remove", bufferId: 2, start: 0, end: Infinity });
+    w.feed(1, 3, { header: false, other });
+    await w.advance();
+    assert.deepEqual(w.changed(), other ? [[0]] : []);
+  }
+});
+
 test("a chunk an earlier worker cut short at the stream's end is made again when the stream goes on", async () => {
   const first = workerSandbox();
   first.start();

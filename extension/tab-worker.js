@@ -72,6 +72,9 @@ function firstFrom(list, time) {
   return lo;
 }
 
+// Whether a chunk the page has, whole or short, has that audio in its window.
+const madeFrom = (stream, { time, duration }) =>
+  [...stream.done.keys(), ...stream.shorts.keys()].some((k) => inWindow(k, time, time + duration));
 const inWindow = (k, from, to) => chunkStart(k) + GAP_TOLERANCE < to && chunkStart(k) + WINDOW_SECONDS - GAP_TOLERANCE > from;
 const widen = (span, from, to) => (span ? [Math.min(span[0], from), Math.max(span[1], to)] : [from, to]);
 
@@ -116,7 +119,7 @@ function removeFrames(stream, buffer, start, end) {
       kept.push(frame);
     } else {
       stream.bytes -= frame.data.length;
-      if ([...stream.done.keys()].some((k) => inWindow(k, frame.time, frame.time + frame.duration))) gone.push(frame);
+      if (madeFrom(stream, frame)) gone.push(frame);
     }
   }
   stream.frames = kept;
@@ -572,7 +575,7 @@ function onMessage({ data }) {
       }
       for (const { k, cut, print } of data.have ?? []) if (!stream.done.has(k)) stream.carried.set(k, { cut, print });
       if (stream.replayed && stream.carried.size) check(stream);
-      stream.removed = stream.removed.filter((frame) => [...stream.done.keys()].some((k) => inWindow(k, frame.time, frame.time + frame.duration)));
+      stream.removed = stream.removed.filter((frame) => madeFrom(stream, frame));
       evict(stream);
       break;
     case "stats":
