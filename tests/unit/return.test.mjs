@@ -107,15 +107,23 @@ async function fromVideo(base) {
   return { handlers, elements, sent, activated, forgotten, moveOn: () => { answer = false; } };
 }
 
-test("turning Musicless on from a video returns to it, once that same document answers", async () => {
-  for (const base of ["chrome-extension://test/", "safari-web-extension://test/"]) {
+test("setup opened from a video returns to it, once that same document answers", async () => {
+  for (const [base, label, buttons] of [
+    ["chrome-extension://test/", "consent_accept", ["back"]],
+    ["safari-web-extension://test/", "consent_accept_return", ["accept", "back"]], // Safari: in the same tap
+  ]) {
     const page = await fromVideo(base);
-    assert.equal(page.elements.get("accept").textContent, "consent_accept_return");
+    assert.equal(page.elements.get("accept").textContent, label);
+    assert.equal(page.elements.get("back").hidden, false);
     await page.handlers.accept();
-    assert.deepEqual(page.activated, [7], base);
-    assert.deepEqual(page.forgotten, ["videoTab"]);
+    assert.deepEqual(page.activated, buttons.includes("accept") ? [7] : [], base);
 
-    for (const button of ["accept", "back"]) {
+    for (const button of buttons) {
+      const returned = await fromVideo(base);
+      await returned.handlers[button]();
+      assert.deepEqual(returned.activated, [7], base);
+      assert.deepEqual(returned.forgotten, ["videoTab"]);
+
       const moved = await fromVideo(base);
       moved.moveOn();
       await moved.handlers[button]();
