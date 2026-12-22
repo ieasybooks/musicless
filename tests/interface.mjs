@@ -196,6 +196,29 @@ try {
     return state;
   });
 
+  await step("Space after a mouse click on the toggle or the dialog goes to the page, not to the toggle", async () => {
+    await playerUI(page);
+    await page.evaluate(() => {
+      const { control, session } = window.ui;
+      window.ui.toggles = window.ui.originals = window.ui.spaces = 0;
+      session.toggle = () => { window.ui.toggles++; };
+      session.turnOff = () => { window.ui.originals++; session.failure = null; control.render(); };
+      document.addEventListener("keydown", () => { window.ui.spaces++; });
+    });
+    const counts = () => page.evaluate(() => [window.ui.toggles, window.ui.originals, window.ui.spaces]);
+    await page.click(".musicless-btn");
+    await page.keyboard.press(" ");
+    assert.deepEqual(await counts(), [1, 0, 1]);
+    await page.evaluate(() => { window.ui.session.failure = window.ui.createFailure("slow"); window.ui.control.render(); });
+    await page.click('.musicless-dialog__action[data-action="original"]');
+    await page.keyboard.press(" ");
+    assert.deepEqual(await counts(), [1, 1, 2]);
+    // Reached with the keyboard, the toggle still takes Space.
+    await page.focus(".musicless-btn");
+    await page.keyboard.press(" ");
+    assert.deepEqual(await counts(), [2, 1, 2]);
+  });
+
   for (const [id, direction, side, top] of [
     ["inline-preview-player", "ltr", "left", 8],
     ["inline-preview-player", "rtl", "right", 8],

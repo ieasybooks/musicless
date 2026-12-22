@@ -185,6 +185,8 @@ export class Button {
     this.el = setLanguage(html("button", { type: "button", className: "musicless-btn" }, glyph()));
     keepPointer(this.el);
     keepKeys(this.el);
+    // A mouse click does not take the keyboard: Space still pauses the video.
+    this.el.addEventListener("mousedown", (event) => event.preventDefault());
     this.el.addEventListener("click", trusted(() => {
       const status = this.session.status;
       if (status === "setup") {
@@ -423,8 +425,8 @@ export class Button {
   action(name, handler) {
     const button = html("button", { type: "button", className: "musicless-dialog__action" });
     button.dataset.action = name;
-    button.addEventListener("click", trusted(() => {
-      if (shown(this.el)) this.el.focus();
+    button.addEventListener("click", trusted((event) => {
+      if (event.detail === 0 && shown(this.el)) this.el.focus(); // chosen with the keyboard
       handler();
     }));
     return button;
