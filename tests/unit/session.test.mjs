@@ -30,7 +30,7 @@ class Video extends EventTarget {
   }
 }
 
-function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, slowScripts = false, reloadsTab = true, document = { hidden: false } } = {}) {
+function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, slowScripts = false, reloadsTab = true, document = { hidden: false, readyState: "loading" } } = {}) {
   let now = 1000;
   const param = () => ({ value: 1, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} });
   const started = [];
@@ -574,6 +574,13 @@ test("a stream whose audio went by before consent holds the video and asks for a
   assert.equal(session.failure.message, "failure_missed");
   assert.equal(session.failure.action, "reload", "the dialog's main action reloads the page");
   assert.equal(session.intent.held, true);
+});
+
+test("on a page that was open before Musicless was allowed on it, a video whose audio is unknown asks for a reload", () => {
+  const { session, advance } = sessionSandbox({ streams: {}, document: { hidden: false, readyState: "complete" } });
+  advance(2500);
+  session.tick();
+  assert.equal(session.failure?.reason, "missed");
 });
 
 test("while the browser keeps the sound from playing, the video is held (not failed) until it can", () => {

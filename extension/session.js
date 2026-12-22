@@ -45,6 +45,9 @@ const HIDDEN_SLEEP_MS = 5 * 1000;
 const AUDIO_START_MS = 3000; // after the user's click, the sound starts well within this
 const FADE_SECONDS = 0.004; // time constant of the fade when playback stops
 const OVERLAP_SECONDS = OVERLAP_SAMPLES / RATE;
+// Added to a page that was already open (allowed on its site from Safari's own
+// menu, say) rather than as it loaded: its videos' audio went by unseen.
+const ADDED_LATE = document.readyState !== "loading";
 // Time-stretched audio (speeds other than 1) is made this far ahead of the
 // context's clock: timers run at least once a second even in background tabs.
 const STRETCH_AHEAD = 2.5;
@@ -601,7 +604,7 @@ export class Session {
       } else if (this.intent.wantsPlay && !video.ended && audible && (video.readyState >= 3 || this.intent.held)) {
         this.hold();
       }
-      if (this.unknownSince && performance.now() - this.unknownSince > UNKNOWN_SOURCE_MS) this.fail("uncaptured");
+      if (this.unknownSince && performance.now() - this.unknownSince > UNKNOWN_SOURCE_MS) this.fail(ADDED_LATE ? "missed" : "uncaptured");
       this.update();
       return;
     }
