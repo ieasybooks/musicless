@@ -392,27 +392,29 @@ try {
     assert(await page.evaluate(() => window.ui.played && window.ui.liked));
   });
 
-  await step("the recovery dialog floats above the mobile watch touch overlay, takes taps, and hides when scrolled offscreen", async () => {
+  // The touch overlay is inside the watch page's container, and after an embed's.
+  for (const [name, id, overlay] of [
+    ["watch", "player-container-id", '<ytm-watch-player-controls style="position:absolute;inset:0;z-index:5"><div class="player-controls-top"></div></ytm-watch-player-controls>'],
+    ["embed", "player", '<div id="player-controls" style="position:fixed;inset:0"><div class="player-controls-top-right"></div></div>'],
+  ]) await step(`the recovery dialog floats above the mobile ${name} touch overlay, takes taps, and hides when scrolled offscreen`, async () => {
     await playerUI(page);
-    await page.evaluate(() => {
+    await page.evaluate((name, id, overlay) => {
       const { control, session, host } = window.ui;
       const container = document.createElement("div");
-      container.id = "player-container-id";
+      container.id = id;
       container.style.cssText = "position:relative;width:640px;height:360px";
       host.id = "movie_player";
       host.style.zIndex = "0";
       host.replaceWith(container);
       container.append(host);
-      const overlay = document.createElement("ytm-watch-player-controls");
-      overlay.style.cssText = "position:absolute;inset:0;z-index:5";
-      overlay.innerHTML = '<div class="player-controls-top"></div>';
-      container.append(overlay);
+      control.video.style.cssText = "position:absolute;top:-360px"; // where YouTube keeps it until it starts
+      container.insertAdjacentHTML(name === "embed" ? "afterend" : "beforeend", overlay);
       session.status = "failed";
       session.failure = window.ui.createFailure("slow");
       session.retry = () => { window.ui.retried = true; };
       control.position(host);
       control.render();
-    });
+    }, name, id, overlay);
     const mounted = await page.evaluate(() => ({
       dialogParent: document.querySelector(".musicless-dialog")?.parentElement === document.body,
       scrimParent: document.querySelector(".musicless-scrim")?.parentElement === document.body,
@@ -423,23 +425,23 @@ try {
     await page.click('.musicless-dialog__action[data-action="retry"]');
     assert(await page.evaluate(() => window.ui.retried === true));
     // Scrolling the failed mobile player out of view hides its floating dialog and scrim.
-    const hiddenOffscreen = await page.evaluate(() => {
-      const container = document.querySelector("#player-container-id");
+    const hiddenOffscreen = await page.evaluate((id) => {
+      const container = document.getElementById(id);
       container.style.marginTop = "2000px";
       window.ui.control.positionPanel();
       return {
         dialog: document.querySelector(".musicless-dialog").style.visibility,
         scrim: document.querySelector(".musicless-scrim").style.visibility,
       };
-    });
+    }, id);
     assert.deepEqual(hiddenOffscreen, { dialog: "hidden", scrim: "hidden" });
     // Transitioning an open mobile dialog to generic float() removes the scrim completely.
-    const scrimAfterFloat = await page.evaluate(() => {
-      const container = document.querySelector("#player-container-id");
+    const scrimAfterFloat = await page.evaluate((id) => {
+      const container = document.getElementById(id);
       container.style.marginTop = "0";
       window.ui.control.float();
       return document.querySelector(".musicless-scrim");
-    });
+    }, id);
     assert.equal(scrimAfterFloat, null);
   });
 
