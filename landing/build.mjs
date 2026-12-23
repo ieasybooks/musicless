@@ -167,7 +167,7 @@ ${head({ page: '', title: c.title, description: c.description, rootScript, xDefa
       </div>
       <section id="files-panel" role="tabpanel" aria-labelledby="files-tab" hidden>
         <p class="intro audio-intro">${a.intro}</p>
-        <input type="file" id="audio-file" accept=".mp3,.m4a,audio/mpeg,audio/mp4" hidden aria-label="${a.choose}">
+        <input type="file" id="audio-file" accept=".mp3,.m4a,.mp4,.mov,audio/mpeg,audio/mp4,video/mp4,video/quicktime" hidden aria-label="${a.choose}">
         <div id="audio-workspace" class="audio-workspace" tabindex="-1"><p>${a.noScript}</p></div>
         <p class="audio-privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>${a.local}</p>
         <div class="visually-hidden" id="audio-announcement" role="status" aria-live="polite"></div>
