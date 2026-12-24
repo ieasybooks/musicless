@@ -66,7 +66,7 @@ function workerSandbox({ supported = true, configure = null, safari = false } = 
     } : createDemuxer(mime),
     analyze: () => ({ spec: null, magnitude: new Float32Array(8) }),
     resample: (channels, rate, start, toStart, count) => {
-      resampled.push({ rate, start, length: channels[0].length });
+      resampled.push({ rate, start, length: channels[0].length, silence: channels[0].findIndex((sample) => sample !== 0) });
       return [new Float32Array(count), new Float32Array(count)];
     },
     synthesize: () => ({ left: new Float32Array(grid.WINDOW_SAMPLES), right: new Float32Array(grid.WINDOW_SAMPLES) }),
@@ -761,4 +761,20 @@ test("in Safari, seeking back more than 3 minutes into still-buffered audio keep
   w.addRaw(1, frames(300, 24, 2 ** 20)); // 24 MiB of frames ahead of playhead
   await w.advance();
   assert.ok(w.held(1).bytes <= 16 * 2 ** 20, `${w.held(1).bytes / 2 ** 20} MiB`);
+});
+
+test("HE-AAC decoded at half its rate (Firefox) gets back the delay SBR adds", async () => {
+  for (const [doubled, silence] of [[true, 481], [false, 0]]) {
+    const w = workerSandbox();
+    w.start();
+    w.ready();
+    w.stream(1);
+    const duration = 1024 / 22050;
+    const frames = Array.from({ length: 300 }, (_, i) => ({ time: i * duration, duration, data: new Uint8Array([i & 255]) }));
+    w.addRaw(1, frames, { codec: "mp4a.40.5", sampleRate: 22050, numberOfChannels: 2, doubled });
+    w.want(1, [{ k: 0, from: 0 }]);
+    await w.advance();
+    assert.equal(w.resampled.length, 1);
+    assert.equal(w.resampled[0].silence, silence);
+  }
 });
