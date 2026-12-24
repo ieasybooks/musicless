@@ -516,7 +516,7 @@ export class Button {
     if (player) {
       if (this.recovery.parentElement !== player) {
         player.append(this.scrim, this.recovery);
-        focused?.focus(); // moving it blurs whatever is focused inside
+        focused?.focus({ preventScroll: ON_SOCIAL_SITE }); // moving it blurs whatever is focused inside
       }
       this.recovery.classList.remove("musicless-dialog--floating");
       this.scrim.classList.remove("musicless-scrim--floating");
@@ -529,13 +529,13 @@ export class Button {
     if (mobile) {
       if (this.scrim.parentElement !== layer || this.recovery.parentElement !== layer) {
         layer.append(this.scrim, this.recovery);
-        focused?.focus();
+        focused?.focus({ preventScroll: ON_SOCIAL_SITE });
       }
     } else {
       this.scrim.remove();
       if (this.recovery.parentElement !== layer) {
         layer.appendChild(this.recovery);
-        focused?.focus();
+        focused?.focus({ preventScroll: ON_SOCIAL_SITE });
       }
     }
     this.scrim.classList.toggle("musicless-scrim--floating", mobile);

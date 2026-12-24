@@ -456,20 +456,21 @@ test("the first chunk a page waits for is made from the part that is there if th
 });
 
 test("held a little before a chunk, a video gets it from what little of it is there", async () => {
-  // Facebook loads about 4 s past a playhead that is held 1.9 s before the chunk.
-  const w = workerSandbox();
-  w.start();
-  w.ready();
-  w.stream(1);
-  const second = grid.chunkStart(1);
-  w.feed(1, 14);
-  const position = w.held(1).last - 4;
-  assert.ok(second - position > 0.6 && second - position < 3, `${second - position} s before the chunk`);
-  w.want(1, [1, 2].map((k) => ({ k, from: grid.chunkStart(k) })), { position, short: true });
-  await w.advance();
-  w.answer();
-  await w.advance();
-  assert.deepEqual(w.chunks(1).map(({ k, short }) => ({ k, short })), [{ k: 1, short: true }]);
+  // Facebook loads about 4 s past a playhead that is held; the session waits for 3.
+  for (const [before, loaded] of [[0.5, 4.1], [1.9, 4], [2.6, 3.6], [2.95, 3.6]]) {
+    const w = workerSandbox();
+    w.start();
+    w.ready();
+    w.stream(1);
+    const position = grid.chunkStart(1) - before;
+    w.feed(1, 2.5 * PASS_SECONDS, { from: position + loaded - 3 * PASS_SECONDS }); // three passes, to that end
+    assert.ok(Math.abs(w.held(1).last - position - loaded) < 0.03);
+    w.want(1, [1, 2].map((k) => ({ k, from: grid.chunkStart(k) })), { position, short: true });
+    await w.advance();
+    if (w.runs().length) w.answer();
+    await w.advance();
+    assert.deepEqual(w.chunks(1).map(({ k, short }) => ({ k, short })), [{ k: 1, short: true }], `${before} s before, ${loaded} s loaded`);
+  }
 });
 
 test("other audio over a short chunk drops it at once", async () => {

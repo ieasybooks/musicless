@@ -20,6 +20,7 @@ const LEAD_TOLERANCE = 0.3; // the page asks from 0.25 s before the playhead
 // adds (962 samples at the doubled rate), which the video's own sound has.
 const SBR_DELAY = 481;
 const SHORT_SECONDS = 3.5; // the least there is to play once a short chunk is made
+const SHORT_STEP = 0.5; // and the least of it that is new: the rest of what a held video waits for (3 s, session.js)
 // Encoded audio kept behind the playhead. Players hold at most ~10 minutes of
 // audio in their own buffers; seeking further back makes them append it again.
 // Safari keeps the full 15-minute window so backward seeks into buffered audio
@@ -330,8 +331,8 @@ function shortened(stream, { k, from }) {
   while (last + 1 < list.length && list[last + 1].time <= list[last].time + list[last].duration + GAP_TOLERANCE) last++;
   const reach = Math.min(list[last].time + list[last].duration, chunkStart(k) + WINDOW_SECONDS);
   // Counted from the playhead: held just before this chunk, a video may have
-  // little more than a second of it. Each new one adds at least a second.
-  if (reach < Math.max(stream.position + SHORT_SECONDS, (stream.done.get(k)?.cut ?? start) + 1)) return null;
+  // little more than half a second of it.
+  if (reach < Math.max(stream.position + SHORT_SECONDS, (stream.done.get(k)?.cut ?? start) + SHORT_STEP)) return null;
   const found = ready(stream, k, from, reach);
   return found && { ...found, short: true };
 }

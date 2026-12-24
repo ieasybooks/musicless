@@ -596,7 +596,8 @@ export class Session {
       // No source at all (between videos): nothing can play, so nothing to hold.
       // A source whose audio is not (or no longer) captured is held meanwhile.
       if (!this.sourceUrl) {
-        if (this.intent.held) this.intent.release();
+        if (this.intent.held && video.currentSrc) this.intent.drop();
+        else if (this.intent.held) this.intent.release();
       } else if (this.intent.wantsPlay && !video.ended && audible && (video.readyState >= 3 || this.intent.held)) {
         this.hold();
       }
