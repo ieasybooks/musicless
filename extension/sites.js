@@ -1,5 +1,5 @@
 // The sites besides YouTube that Musicless works on once the user allows them
-// (the popup asks, background.js adds the content scripts). They have no
+// (access.js asks, background.js adds the content scripts). They have no
 // player markup to rely on: their class names are generated and change often.
 export const ON_SOCIAL_SITE = /(^|\.)(x|facebook)\.com$/.test(location.hostname);
 

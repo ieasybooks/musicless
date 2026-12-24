@@ -87,7 +87,7 @@ test("welcome Back sends only documentId on Safari and both frameId and document
       location: { href: "" },
       localizePage() {}, localizeWithGlyph() {}, t: (k) => k,
       loadSettings: async () => ({ consented: true, autoStart: true }),
-      onSettingsChanged() {},
+      onSettingsChanged() {}, askForSites() {}, SITES: [],
       chrome: {
         runtime: { getURL: (file) => base + file },
         storage: {

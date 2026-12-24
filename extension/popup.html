@@ -18,7 +18,7 @@
          on the first-run page. -->
     <section id="consent" hidden>
       <h1 data-i18n="setup_heading"></h1>
-      <p class="hint"><span data-i18n="consent_text"></span> <a id="privacy" target="_blank" rel="noopener noreferrer" data-i18n="link_privacy"></a></p>
+      <p class="hint"><span data-i18n="consent_text"></span> <span id="consentSites" data-i18n="consent_sites" hidden></span> <a id="privacy" target="_blank" rel="noopener noreferrer" data-i18n="link_privacy"></a></p>
       <div class="actions"><button type="button" class="primary" id="accept" data-i18n="consent_accept"></button></div>
     </section>
 
@@ -29,18 +29,10 @@
         <input type="checkbox" id="autoStart" class="switch" role="switch" />
       </label>
       <p class="hint" id="oneVideo"></p>
-      <!-- The sites besides YouTube: the browser asks when one is turned on. -->
+      <!-- Only while X and Facebook are not allowed: one button for both. -->
       <div id="sites" hidden>
-        <h2 id="sitesHeading" data-i18n="popup_sites_heading"></h2>
-        <label class="setting">
-          <span data-i18n="site_x"></span>
-          <input type="checkbox" class="switch" role="switch" data-site="x.com" aria-describedby="sitesHint" />
-        </label>
-        <label class="setting">
-          <span data-i18n="site_facebook"></span>
-          <input type="checkbox" class="switch" role="switch" data-site="facebook.com" aria-describedby="sitesHint" />
-        </label>
-        <p class="hint" id="sitesHint" data-i18n="popup_sites_hint"></p>
+        <p class="hint" id="sitesHint" data-i18n="popup_sites_ask"></p>
+        <div class="actions"><button type="button" class="primary" id="allow" aria-describedby="sitesHint" data-i18n="popup_sites_allow"></button></div>
       </div>
       <p class="hint" id="done" role="status" data-i18n="done_text" hidden></p>
     </section>

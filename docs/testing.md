@@ -198,10 +198,11 @@ YouTube controls, so `local.mjs` covers the corner button instead.)
 
 The unit tests cover this with stand-ins; no automatic check opens the sites, as
 most of their pages need an account. After
-changing `sites.js`, the popup's switches, `capture.js` or how a held video gets
+changing `sites.js`, `access.js`, `capture.js` or how a held video gets
 its audio, load the extension in a browser that is signed in and check:
 
-- The popup asks the browser for the site, and turning the switch off gives it back.
+- **Turn on Musicless** makes the browser ask once for both sites. Without them the
+  popup shows **Allow on X and Facebook**, and hides it once they are allowed.
 - X: a video post, the timeline, fullscreen, a seek, a GIF (no button, plays on),
   and a video without sound (no button, plays on when unmuted).
 - Facebook: a watch page, fullscreen, a seek, and several Reels in a row with the

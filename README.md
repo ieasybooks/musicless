@@ -90,10 +90,11 @@ removes it when it closes.
   Then select the music note on any video where you want to remove the music.
   Changing the default affects videos you open afterward. The player button
   changes only the current video.
-- **Use it on X and Facebook.** Open Musicless from your browser’s extensions menu
-  and turn on **X** or **Facebook**. Your browser asks you to allow it on that site.
-  After you turn a site on or off, reload its open pages. The music note is in the top corner of the
-  video, and shows when you move the pointer over it. Videos without sound have no note.
+- **Use it on X and Facebook.** When you turn Musicless on, your browser asks once to allow
+  it on both. If you said no, or had Musicless before it worked there, open it from your
+  browser’s extensions menu and choose **Allow on X and Facebook**, then reload their open pages.
+  To take that back, use the extension’s site access in your browser’s settings. The music note is
+  in the top corner of the video, and shows when you move the pointer over it. Videos without sound have no note.
   This isn’t available in Safari yet, and Facebook doesn’t work in Firefox on Android.
 - **If a play button appears in the middle**, press it to start the sound.
 - **If music removal fails**, the video pauses and stays silent. Choose

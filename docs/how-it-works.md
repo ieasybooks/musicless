@@ -38,7 +38,7 @@ does the same once the user allows the site ([X and Facebook](#x-and-facebook)).
 | `sites.js` | X and Facebook: whether the page is on one of them, the player around a video there, and a place for the button clear of the site's own. |
 | `grid.js` | The model's numbers and the fixed window grid, shared by both sides (`tests/reference.py` mirrors them). |
 | `stretch.js`, `third_party/soundtouch` | Pitch-preserving time-stretch for speeds other than 1x, made a slice at a time from where playback is. |
-| `popup.*`, `welcome.*`, `background.js`, `settings.js` | The toolbar popup, the first-run page, and the stored values: the automatic-removal setting and whether the user chose **Turn on Musicless** (`chrome.storage.sync`), the content scripts on X and Facebook, the frame's token (`chrome.storage.local`), and the tab/frame/document identifiers for **Back to the video**, cleared on return or browser-session end (`chrome.storage.session`). |
+| `popup.*`, `welcome.*`, `access.js`, `background.js`, `settings.js` | The toolbar popup, the first-run page, the browser's question for X and Facebook, and the stored values: the automatic-removal setting and whether the user chose **Turn on Musicless** (`chrome.storage.sync`), the content scripts on X and Facebook, the frame's token (`chrome.storage.local`), and the tab/frame/document identifiers for **Back to the video**, cleared on return or browser-session end (`chrome.storage.session`). |
 
 ## Where to make a change
 
@@ -46,7 +46,7 @@ does the same once the user allows the site ([X and Facebook](#x-and-facebook)).
 | --- | --- |
 | Keep or reject encoded page audio | `capture.js` owns capture; `capture-bus.js` validates its untrusted messages. Worker parsing starts in `demux.js`. |
 | Play, pause, seek or change speed | `session.js` owns the video lifecycle; `playback-intent.js` distinguishes the user's choice from a processing hold. |
-| Work on another site | `optional_host_permissions` and `web_accessible_resources` in the manifest, the popup's switches, and `sites.js`. `background.js` registers the scripts. See X and Facebook. |
+| Work on another site | `optional_host_permissions` and `web_accessible_resources` in the manifest, `access.js` and its texts, and `sites.js`. `background.js` registers the scripts. See X and Facebook. |
 | Choose recovery actions or messages | Add the reason's policy in `failures.js`; Session executes its action and Button renders it. Catalog wording remains in `_locales/`. |
 | Read settings or react to consent | `settings.js` starts its storage mirror on `loadSettings()`. `main.js` passes that mirror into each Session. Defaults apply to each new source. |
 | Change worker availability handling | `engine.js` owns the page/frame connection; `model-client.js` owns the tab/shared-worker connection. Their timeouts cover different boundaries. |
@@ -269,17 +269,20 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
 ## X and Facebook
 
 - **Permission.** The manifest lists them under `optional_host_permissions`, so
-  installing or updating asks for nothing new. A switch in the popup asks the
-  browser for the site, and turning it off gives the permission back. The
-  permission itself is the setting; nothing is stored. `background.js` registers
+  updating asks for nothing new. `access.js` asks the browser for both at once, when
+  the user chooses **Turn on Musicless** or turns on automatic removal in the
+  popup. While they are not allowed (the user said no, or had Musicless before),
+  the popup shows one button for them. The user takes the permission back in the
+  browser's settings. The permission itself is the setting; nothing is stored,
+  and the popup's switch sets the default there too. `background.js` registers
   the manifest's own YouTube content scripts for the allowed sites
   (`chrome.scripting`), and does it again on install, update and startup. A page
   that was open before needs a reload: the scripts must run before the player.
-  Pages open when a site is turned off keep the running scripts until a reload.
+  Pages open when the permission is taken back keep the running scripts until a reload.
   After an update in Firefox, `background.js` adds the new copy to the open pages
   of these sites, as Firefox itself does on YouTube (Browser quirks).
 - **Not in Safari.** `tools/safari-manifest.mjs` leaves out the sites and
-  `scripting`, so the popup does not show the switches there.
+  `scripting`, so nothing asks for them there.
 - **Facebook's worker.** Facebook appends its media in a worker where the browser
   allows Media Source there, out of the page's reach. On facebook.com `capture.js`
   says that it is not allowed (`MediaSource.canConstructInDedicatedWorker`), and

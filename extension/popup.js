@@ -1,5 +1,6 @@
 // Toolbar popup: one-time consent, then the default for every video the user opens.
 import { localizePage, localizeWithGlyph, t } from "./i18n.js";
+import { askForSites, SITES, sitesAllowed } from "./access.js";
 import { loadSettings } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
@@ -20,7 +21,7 @@ function show(consented) {
   $("settings").hidden = !consented;
 }
 
-// The switch sets the default for every video the user opens. The player button changes one video.
+// The switch sets the default for every video the user opens, on every site. The player button changes one video.
 function hint() {
   const on = $("autoStart").checked;
   localizeWithGlyph($("oneVideo"), on ? "popup_default_on" : "popup_one_video", { on });
@@ -35,6 +36,7 @@ function render(stored) {
 }
 loadSettings().then(render);
 $("accept").addEventListener("click", async () => {
+  askForSites();
   await chrome.storage.sync.set({ consented: true });
   $("done").hidden = false;
   show(true);
@@ -43,34 +45,22 @@ $("accept").addEventListener("click", async () => {
 $("autoStart").addEventListener("change", () => {
   hint();
   chrome.storage.sync.set({ autoStart: $("autoStart").checked });
+  if ($("autoStart").checked) askForSites();
 });
 
-// X and Facebook: the switch is the browser's own permission for the site, so
-// it also follows a change made in the browser's settings. background.js adds
-// or removes the content scripts (the popup may close under the browser's
-// question). Safari's manifest has no such sites.
-const optional = chrome.runtime.getManifest().optional_host_permissions ?? [];
-const sites = [...document.querySelectorAll("[data-site]")].map((box) => ({
-  box, origins: optional.filter((origin) => `.${new URL(origin.replace("*", "")).hostname}`.endsWith(`.${box.dataset.site}`)),
-}));
-// On while any of the site's addresses is allowed: the scripts run there, and
-// the switch is the way to stop them.
+// X and Facebook come with the switch. A browser where they are not allowed yet
+// (Musicless was on before it had them, or the user said no) gets one button.
+let missing = false;
 async function renderSites() {
-  for (const { box, origins } of sites) {
-    const allowed = await Promise.all(origins.map((origin) => chrome.permissions.contains({ origins: [origin] })));
-    box.checked = allowed.includes(true);
-  }
+  const allowed = await sitesAllowed();
+  $("sites").hidden = allowed;
+  if (allowed && missing) $("done").hidden = false; // their open pages need a reload
+  missing = !allowed;
 }
-if (optional.length) {
-  $("sites").hidden = false;
-  renderSites();
+renderSites();
+if (SITES.length) {
+  $("consentSites").hidden = false;
+  $("allow").addEventListener("click", askForSites);
   chrome.permissions.onAdded.addListener(renderSites);
   chrome.permissions.onRemoved.addListener(renderSites);
-  for (const { box, origins } of sites) {
-    // The question needs the click itself: nothing may be awaited before it.
-    box.addEventListener("change", () => {
-      const asked = box.checked ? chrome.permissions.request({ origins }) : chrome.permissions.remove({ origins });
-      asked.catch(() => {}).then(renderSites);
-    });
-  }
 }

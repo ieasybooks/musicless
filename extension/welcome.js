@@ -1,12 +1,14 @@
 // First-run page: the disclosure and the one choice that turns Musicless on,
 // then what to expect, where the control is, and the one thing left to do.
 import { localizePage, localizeWithGlyph, t } from "./i18n.js";
+import { askForSites, SITES } from "./access.js";
 import { loadSettings, onSettingsChanged } from "./settings.js";
 
 const IN_SAFARI = chrome.runtime.getURL("").startsWith("safari-web-extension:");
 const $ = (id) => document.getElementById(id);
 localizePage();
 $("privacy").href = t("link_privacy_url");
+$("consentSites").hidden = !SITES.length;
 const brand = document.querySelector(".brand");
 let currentConsent = null;
 function hint(on) {
@@ -40,6 +42,7 @@ function render({ consented, autoStart }) {
 onSettingsChanged(render);
 loadSettings().then(render);
 $("accept").addEventListener("click", async () => {
+  askForSites();
   await chrome.storage.sync.set({ consented: true });
   show(true);
 });

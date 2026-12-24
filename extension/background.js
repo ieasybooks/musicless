@@ -21,7 +21,7 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === "install") openWelcome();
 });
 
-// The sites the user may add in the popup (the manifest's optional ones; Safari's
+// The sites the user may allow (access.js; the manifest's optional ones; Safari's
 // has none). Their content scripts are the manifest's own, registered for the
 // ones allowed now. Chrome forgets registered scripts when the extension is
 // updated, and the user can take a site back in the browser's settings, so this

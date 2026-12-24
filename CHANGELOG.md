@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Musicless can now remove music on X and Facebook, including Reels. Both are off
-  until you turn them on in the toolbar popup, where the browser asks you to allow
-  the site. Not in Safari yet, and Facebook not in Firefox for Android.
+- Musicless can now remove music on X and Facebook, including Reels. Your browser
+  asks once to allow both, when you turn Musicless on or from the toolbar popup.
+  Not in Safari yet, and Facebook not in Firefox for Android.
 
 ### Fixed
 

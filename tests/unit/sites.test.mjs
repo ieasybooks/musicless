@@ -108,54 +108,88 @@ test("a script that an earlier version registered and this one has not is remove
   assert.deepEqual([...env.scripts.keys()], ["site-0", "site-1"]);
 });
 
-// popup.js with its elements and a browser that asks nothing.
-async function popup(allowed) {
+// popup.js or welcome.js with access.js, its elements, and a browser that answers `yes`.
+async function page(file, { allowed = [], yes = true, sites = manifest.optional_host_permissions, stored = {} } = {}) {
   const permissions = new Set(allowed);
-  const element = (props = {}) => Object.assign(new EventTarget(), { hidden: true, dataset: {}, classList: { toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {} }, props);
+  const element = (props = {}) => Object.assign(new EventTarget(), {
+    hidden: true, dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {}, append() {}, replaceChildren() {}, focus() {},
+  }, props);
   const elements = new Map();
-  const boxes = ["x.com", "facebook.com"].map((site) => element({ dataset: { site }, checked: false }));
-  const nothing = { addListener() {} };
-  const asked = [];
-  load("popup.js", {
-    document: {
-      documentElement: element(), body: element(), createElement: () => element(),
-      getElementById: (id) => elements.get(id) ?? elements.set(id, element()).get(id),
-      querySelectorAll: (selector) => (selector === "[data-site]" ? boxes : []), querySelector: () => element(),
+  const $ = (id) => elements.get(id) ?? elements.set(id, element()).get(id);
+  const changed = [];
+  const event = { addListener: (fn) => changed.push(fn) };
+  const calls = [];
+  const chrome = {
+    runtime: { getManifest: () => ({ optional_host_permissions: sites }), getURL: (path) => `chrome-extension://id/${path}` },
+    storage: {
+      sync: { set: async (values) => { calls.push(["set", plain(values)]); } },
+      session: { get: async () => ({}) }, onChanged: { addListener() {} },
     },
-    URL, localizePage() {}, localizeWithGlyph() {}, t: (key) => key, loadSettings: async () => ({ consented: true, autoStart: true }),
-    chrome: {
-      runtime: { getManifest: () => manifest, getURL: (file) => file },
-      storage: { sync: { set: async () => {}, get: async () => ({}) } },
-      permissions: {
-        onAdded: nothing, onRemoved: nothing,
-        contains: async ({ origins }) => origins.every((origin) => permissions.has(origin)),
-        request: async ({ origins }) => { asked.push(["request", plain(origins)]); for (const origin of origins) permissions.add(origin); return true; },
-        remove: async ({ origins }) => { asked.push(["remove", plain(origins)]); for (const origin of origins) permissions.delete(origin); return true; },
+    permissions: {
+      onAdded: event, onRemoved: event,
+      contains: async ({ origins }) => origins.every((origin) => permissions.has(origin)),
+      request: async ({ origins }) => {
+        calls.push(["request", plain(origins)]);
+        if (yes) for (const origin of origins) permissions.add(origin);
+        for (const fn of yes ? changed : []) fn();
+        return yes;
       },
     },
+  };
+  load(file, {
+    document: { documentElement: element(), getElementById: $, querySelector: () => element() },
+    localizePage() {}, localizeWithGlyph() {}, t: (key) => key, onSettingsChanged() {},
+    loadSettings: async () => ({ consented: true, autoStart: true, ...stored }), ...load("access.js", { chrome }), chrome,
   });
   await flush();
-  return { boxes, asked, section: elements.get("sites") };
+  return { $, calls, permissions, changed: () => { for (const fn of changed) fn(); return flush(); } };
 }
+const ALL = manifest.optional_host_permissions;
 
-test("a switch in the popup asks for its site, and gives all of it back", async () => {
-  const { boxes: [x, facebook], asked, section } = await popup([]);
-  assert.equal(section.hidden, false);
-  assert.deepEqual([x.checked, facebook.checked], [false, false]);
-  facebook.checked = true;
-  facebook.dispatchEvent(new Event("change"));
-  await flush();
-  assert.deepEqual([x.checked, facebook.checked], [false, true]);
-  facebook.checked = false;
-  facebook.dispatchEvent(new Event("change"));
-  await flush();
-  assert.equal(facebook.checked, false);
-  assert.deepEqual(asked, [["request", FACEBOOK], ["remove", FACEBOOK]]);
+test("turning Musicless on asks once for every site, on the first-run page and in the popup", async () => {
+  for (const file of ["welcome.js", "popup.js"]) for (const yes of [true, false]) {
+    const { $, calls } = await page(file, { yes, stored: { consented: false } });
+    assert.equal($("consentSites").hidden, false, "said before the choice");
+    $("accept").dispatchEvent(new Event("click"));
+    await flush();
+    // The question comes first, in the click itself; YouTube is on whatever the answer.
+    assert.deepEqual(calls, [["request", ALL], ["set", { consented: true }]], file);
+  }
 });
 
-test("a site allowed only in part still shows as on: its scripts run there", async () => {
-  const { boxes: [, facebook] } = await popup([FACEBOOK[0]]);
-  assert.equal(facebook.checked, true);
+test("the popup's one switch asks for the sites when turned on, and keeps them when turned off", async () => {
+  const { $, calls } = await page("popup.js", { stored: { autoStart: false } });
+  for (const on of [true, false]) {
+    $("autoStart").checked = on;
+    $("autoStart").dispatchEvent(new Event("change"));
+    await flush();
+  }
+  assert.deepEqual(calls, [["set", { autoStart: true }], ["request", ALL], ["set", { autoStart: false }]]);
+});
+
+test("one button allows the sites while any is missing, then only says to reload", async () => {
+  const { $, calls, permissions, changed } = await page("popup.js", { allowed: [X] });
+  assert.equal($("sites").hidden, false);
+  assert.equal($("done").hidden, true);
+  $("allow").dispatchEvent(new Event("click"));
+  await flush();
+  assert.deepEqual(calls, [["request", ALL]]);
+  assert.deepEqual([$("sites").hidden, $("done").hidden], [true, false]);
+  permissions.clear(); // in the browser's settings
+  await changed();
+  assert.equal($("sites").hidden, false);
+  const allowed = await page("popup.js", { allowed: ALL });
+  assert.deepEqual([allowed.$("sites").hidden, allowed.$("done").hidden], [true, true]);
+});
+
+test("Safari has no such sites: nothing is said or asked", async () => {
+  for (const file of ["welcome.js", "popup.js"]) {
+    const { $, calls } = await page(file, { sites: null, stored: { consented: false } });
+    $("accept").dispatchEvent(new Event("click"));
+    await flush();
+    assert.deepEqual([$("consentSites").hidden, $("sites").hidden], [true, true]);
+    assert.deepEqual(calls, [["set", { consented: true }]]);
+  }
 });
 
 test("an update in Firefox goes on in the open pages where the old version ran; Chrome's old copy handles its own", async () => {
