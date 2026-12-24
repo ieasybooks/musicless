@@ -224,7 +224,7 @@ dashboard.
 ## 8. Apple App Store (Safari for Mac, iPhone, and iPad)
 
 The Safari Web Extension is packaged as a universal macOS + iOS + iPadOS app
-in `safari/` (`com.ieasybooks.musicless`). The model and ONNX Runtime Web
+in `safari/` (`com.ieasybooks.musicless.safari`). The model and ONNX Runtime Web
 binaries are never committed to git; stage them before archiving in Xcode:
 
 ```sh
@@ -250,9 +250,11 @@ and `Info.plist`, so incremental copies do not `--delete`).
 2. Archive **Musicless (macOS)** (`Any Mac`) and **Musicless (iOS)** (`Any iOS Device`),
    then choose **Distribute App → App Store Connect** to upload both builds.
 3. Verify the uploaded build through **TestFlight** on Mac, iPhone, and iPad
-   (enable the extension in Safari Settings, allow all three YouTube domains,
-   turn Musicless on, and check Watch, Short, Embed, Silent mode, fullscreen,
-   and multi-tab return).
+   (from a fresh install: Open Settings, or Open Safari Settings on Mac, turn the
+   extension on, Continue in Safari, Turn on Musicless and Always Allow; then
+   check Watch, Short, Embed, Silent mode, fullscreen, and multi-tab return, a
+   YouTube link opened from another app, and leaving Safari for a minute and
+   coming back while a video plays).
 4. Fill in App Store Connect using [app-store-listing.md](app-store-listing.md)
    (English + Arabic copy, **Data Not Collected** privacy label, screenshots,
    and App Review Notes) and submit for review.
