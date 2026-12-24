@@ -50,6 +50,7 @@ await build({
 // Not bundled: the worker imports it (and through it ONNX Runtime) only once a run starts.
 await mkdir(join(out, 'assets/engine'), { recursive: true });
 await cp(join(here, 'audio/engine/model.js'), join(out, 'assets/engine/model.js'));
+await cp(join(here, 'audio/engine/detector.onnx'), join(out, 'assets/engine/detector.onnx'));
 await copyOrt(join(out, 'assets/engine/vendor'));
 await cp(join(here, 'audio/audio.css'), join(out, 'assets/audio.css'));
 await cp(join(repo, 'extension/licenses'), join(out, 'licenses'), { recursive: true });
@@ -228,4 +229,4 @@ ${head({ page: slug, title, description: plain(page.lead), assets: `<link rel="s
 const urls = Object.keys(content).flatMap(lang => ['', ...slugs].map(page => `${origin}/${lang}/${page}`));
 await writeFile(join(out, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 await writeFile(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map(url => `<url><loc>${url}</loc></url>`).join('')}</urlset>\n`);
-console.log('Built dist/landing (static site and browser audio workers; model fetched from R2 on Submit).');
+console.log('Built dist/landing (static site and browser audio workers; model fetched from R2 when a file needs it).');

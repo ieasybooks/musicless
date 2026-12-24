@@ -52,7 +52,8 @@ in YouTube's privacy-enhanced player. The link below opens the video on YouTube.
 - File selection inspects the container/codec/duration with MediaBunny. Submit
   checks the output settings, lazily registers the official MediaBunny MP3 or
   AAC WASM encoder when the native encoder is unavailable, and performs a real
-  short decode/encode before downloading the model.
+  short decode/encode before loading the runtime and the music detector. The
+  model is loaded only when the first window needs it (see below).
 - The website has its own music-removal model, separate from the extension's
   Spleeter: a 47.3 MiB ONNX graph (12M float32 weights, band-split recurrent
   layers) that reads the full-band complex spectrum of a stereo window and
@@ -74,6 +75,54 @@ in YouTube's privacy-enhanced player. The link below opens the video on YouTube.
   the screen awake while it works (phones pause hidden pages). Decoding is
   bounded to one window plus resampling margins. Export is incremental; only
   compressed output is retained.
+- A small music detector runs first on every window, and the model only runs
+  where it is needed. Windows without music keep their decoded audio (at
+  44.1 kHz) and go through the same crossfades and export, so a file without
+  music, or with music only in an intro, an outro or a few short cues, can
+  finish in a fraction of the time. The detector
+  ([audio/engine/detector.onnx](audio/engine/detector.onnx), a 329K-parameter
+  convolutional network of 1.3 MB that ships with the site) reads 48 mel
+  bands of the window's mid and side channels up to 8 kHz, computed from the
+  spectrum the tool needs anyway, and scores every 0.19 s of the window; a
+  score of 0 or more means music is likely, and the window is separated. It
+  and the check below add about 30 ms per window on an Apple M3, against
+  2.9 s for the model there, so a file with music throughout takes about 1%
+  longer. It learned from synthetic mixes and from real podcasts and sermons,
+  where the model itself showed which windows it changes and an audio tagger
+  confirmed music there, in the input or in what the model removed;
+  [tools/detector.py](../tools/detector.py) rebuilds it and its docstring
+  describes the data, the labels and the threshold.
+- The threshold errs towards music. On podcast programmes kept out of
+  training (some of them chose the recipe or set the threshold, so only the
+  test programmes were scored blind) it found every window with confirmed music
+  (1,268 windows in 179 separate passages) and skipped 40% of the windows
+  without music (the first detector skipped 7%); in synthetic tests with
+  speech recordings and music tracks not used in training (singers and
+  speakers can recur) it flagged every window with music, down to beds 36 dB
+  under the speech and 0.5 s cues. In sermons of the SAT dataset kept out of
+  training, though looked at while choosing the recipe, it skipped 90%
+  of the windows without music, but very reverberant recordings, such as some
+  Friday sermons recorded in the mosque or a lecture in a hall, are still
+  mostly separated and take as long as before; dry recordings gain the most.
+  The detector does not adapt its threshold to a file, since a window that
+  looked like music in one part of a file says little about another. After
+  the model separates a window, [audio/dsp.js](audio/dsp.js) measures what it
+  removed (more than -40 dB of the window or -35 dB in any
+  second means it changed the window). After a window the model changed, the
+  next one is separated whatever its score, because music often fades out
+  across windows. If the detector can't load or run, or returns anything but
+  64 finite scores, every window is separated, as before. Only when the
+  detector flagged no window, so the model never ran, does the result say it
+  found no music.
+- Submit loads the runtime and the detector (16 MB on a first visit). The
+  model is fetched (or read from the cache), verified as above and started
+  only on the first window the detector flags, once per run; the time left
+  leaves its loading out. A file without music never downloads it, and a file
+  whose music starts late has its first windows done before the download. On
+  a first visit over 20 Mbit/s, a 24-second voice-only file finishes in 8 s
+  instead of 31 s, and a file with music from 24 s shows its first progress
+  after 8 s instead of 30 s and finishes in the same time as before. The
+  detector's file must arrive within a minute, or every window is separated.
 - Multithreading would need cross-origin isolation headers, which would block
   the home page's YouTube player, and the model's recurrent layers gain little
   from more threads, so the tool stays single-threaded.
@@ -121,7 +170,16 @@ The landing suite builds and serves on port 8841 (override with
 and downloads the actual R2 model. Set `FIREFOX=/path/to/firefox` to run the same
 suite in Firefox instead. It uses synthetic audio to check real MP3
 and AAC M4A downloads, duration/channels, audio agreement with the Python
-reference, native and WASM encoders, caching, retries, cancellation, validation,
+reference, the music detector (a voice-only file skips the model and says so,
+and finishes with the model's download blocked; in a file with music only at
+the end, only those windows use the model, downloaded once when they start; the
+browser and the reference give the detector the same input; a missing or
+failing detector separates every window; and, in every half second up to
+the end, before encoding, no music of a quiet bed, a short cue or music
+starting just before a window is left in, compared with separating every
+window: in the reference and, in Chrome, in the audio the browser encodes),
+native and WASM
+encoders, caching, retries, cancellation, validation,
 capability gating and English/Arabic responsive layouts. It also checks the
 About, Privacy policy, Terms of use and Contact & support pages against the
 approved text, with their links, footer, sitemap entries and layout.
@@ -139,7 +197,7 @@ directory and serve `index.html` for `/`, `/en/`, and `/ar/`, and
 redirect.
 Serve `.mjs` as JavaScript and `.wasm` as `application/wasm`. HTTPS is required
 outside localhost. The build fetches the pinned ORT package with SHA-256
-verification if `setup.sh` has not supplied it locally. It does not bundle the
-model into Pages or need Python. No cross-origin isolation headers are required
+verification if `setup.sh` has not supplied it locally. It bundles only the
+small music detector, not the model, and does not need Python. No cross-origin isolation headers are required
 for the single-thread runtime. License texts, upstream sources and codec build
 instructions are published in `/licenses/THIRD_PARTY.md` and adjacent files.
