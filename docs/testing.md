@@ -140,13 +140,14 @@ node interface.mjs                  # optional argument: /path/to/test-media
 Focused checks in a real browser, using local media and no live YouTube: returning
 from setup while the video is muted, leaving replacement documents alone
 (including after Back/Forward-cache restoration), reloading only the requesting
-frame of an embedded player,
-recovery-dialog keyboard focus, tooltip dismissal, stable Shorts button
-placement and the inline glyph in forced-colors mode. The player UI checks
-use the real Button module with a fixture Session; the return checks install
-the extension and play synthetic media. The Session unit tests also cover
-retrying a failure in place. `PORT` can select a local port; this suite chooses
-a free one by default.
+frame of an embedded player, recovery-dialog keyboard focus, tooltip dismissal,
+stable Shorts button placement and the inline glyph in forced-colors mode.
+The corner fixtures cover both directions for a hover preview and a regular
+player, real clicks, and clearing corner offsets when the button moves into
+native controls. The player UI checks use the real Button module with a fixture
+Session. The return checks install the extension and play synthetic media.
+The Session unit tests also cover retrying a failure in place. Set `PORT` to
+choose a local port, or let the suite choose a free one.
 
 ## YouTube
 
