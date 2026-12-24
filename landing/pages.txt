@@ -31,7 +31,7 @@ This policy explains how the Musicless browser extension and the musicless.ieasy
 Musicless processes the audio of the video you're watching in your browser's memory, to separate the voices from the music. The audio never leaves your device: it isn't uploaded, shared or saved, and it's discarded as the video plays on or when you close the page. Musicless doesn't collect your viewing history.
 Audio and video files you process on the website are handled the same way: in your browser, never uploaded. The first time, your browser downloads the music-removal model and keeps a copy for next time.
 ## Information stored on your device
-Your browser saves your “Remove music by default” setting and that you turned Musicless on, and may sync them across your devices. A random security token stays on this device, and a link back to the video you came from is kept until you return to it or close the browser.
+Your browser saves your “Remove music by default” setting and that you turned Musicless on, and may sync them across your devices. A random security token stays on this device, and a link back to the video you came from is kept until you return to it or close the browser. In Safari, Musicless also keeps when to show its setup page again and which tabs it recently reloaded, until you close Safari.
 None of this is sent to us, and uninstalling Musicless removes it from your browser.
 ## Services we use
 The video on the website plays in YouTube's player when you choose to play it. Your device then connects to their servers directly, which receive technical information such as your IP address and may use cookies, under their own privacy policies.
@@ -51,7 +51,7 @@ We publish the current version of this policy, and the date it was last updated,
 لفصل الأصوات البشرية عن الموسيقى، تعالج إضافة «بلا موسيقى» صوت الفيديو الذي تشاهده داخل ذاكرة متصفحك. ولا يغادر هذا الصوت جهازك أبدًا: لا يُرسَل إلى أي مكان، ولا يُشارَك مع أحد، ولا يُحفظ، بل يُحذف أولًا بأول مع تقدّم الفيديو أو عند إغلاق الصفحة. ولا تجمع الإضافة سجل مشاهدتك.
 والأمر نفسه في الملفات الصوتية ومقاطع الفيديو التي تعالجها في الموقع: تُعالَج داخل متصفحك ولا تُرفع. وعند أول استخدام ينزّل متصفحك نموذج إزالة الموسيقى، ويحتفظ بنسخة منه للمرات التالية.
 ## ما يُحفظ على جهازك
-يحفظ متصفحك إعداد «إزالة الموسيقى افتراضيًا» وحالة تفعيل الإضافة، وقد يزامنهما بين أجهزتك. ويُحفظ على هذا الجهاز وحده رمز أمان عشوائي، ورابط يعيدك إلى الفيديو الذي جئت منه، ويبقى حتى تعود إليه أو تغلق المتصفح.
+يحفظ متصفحك إعداد «إزالة الموسيقى افتراضيًا» وحالة تفعيل الإضافة، وقد يزامنهما بين أجهزتك. ويُحفظ على هذا الجهاز وحده رمز أمان عشوائي، ورابط يعيدك إلى الفيديو الذي جئت منه، ويبقى حتى تعود إليه أو تغلق المتصفح. وفي Safari تحتفظ الإضافة أيضًا بموعد إظهار صفحة الإعداد مجددًا وبالتبويبات التي أعادت تحميلها مؤخرًا، إلى أن تغلق Safari.
 ولا يُرسَل شيء من ذلك إلينا، ويُحذف كله من متصفحك عند إزالة الإضافة.
 ## الخدمات التي نستخدمها
 يُعرض الفيديو الموجود في الموقع عبر مشغّل YouTube حين تختار تشغيله. وعندئذ يتصل جهازك بخوادم YouTube مباشرة، فتتلقى هذه الخوادم معلومات تقنية مثل عنوان IP، وقد تستخدم ملفات تعريف الارتباط، وفق سياسات الخصوصية لدى YouTube.
