@@ -42,6 +42,7 @@ Turn it on and watch
 • Give it a few seconds at the start of each video. You’ll see Removing music while you wait. Jumping ahead may cause another short pause.
 • Select the crossed-out music note in the video to Restore original sound. Select it again to Remove music.
 • To choose videos yourself, open Musicless from your browser’s extensions menu and turn off Remove music by default. The default applies to every video you open, leaving the current video alone. The player button changes only that video.
+• To use it on X or Facebook too, open Musicless from your browser’s extensions menu and turn on the site. Your browser asks you to allow it there.
 
 Your usual controls still work: volume, mute, fullscreen and playback speed. You can jump to another part of the video, watch Shorts or live streams, and use supported YouTube videos on other websites. On Android, Musicless works in Firefox, Brave Nightly and Vivaldi.
 
@@ -53,7 +54,7 @@ What to expect
 • If a live stream keeps pausing, try watching a little behind the live broadcast.
 
 Your audio stays on your device
-Musicless uses the audio already loaded by YouTube to remove music during playback. It never uploads, shares or saves that audio. It does not offer recording, media downloads or audio export. No account is needed, and the developer receives no audio, browsing history or usage analytics. Your automatic-removal choice and whether you have turned Musicless on may sync between your devices through your browser's sync. YouTube still loads the video through its own service.
+Musicless uses the audio already loaded by the site to remove music during playback. It never uploads, shares or saves that audio. It does not offer recording, media downloads or audio export. No account is needed, and the developer receives no audio, browsing history or usage analytics. Your automatic-removal choice and whether you have turned Musicless on may sync between your devices through your browser's sync. The site still loads the video through its own service.
 
 Free and open source. Code and help: https://github.com/ieasybooks/musicless
 Privacy policy: https://musicless.ieasybooks.com/en/privacy
@@ -185,7 +186,7 @@ Media handling: Musicless does not issue requests to fetch media from YouTube, X
 
 Runtime: the package includes ONNX Runtime Web 1.30.0, its approximately 14 MB WASM binary, and an approximately 37.5 MiB ONNX model. All inference runs locally on one CPU thread. The extension-origin frame and workers need the documented wasm-unsafe-eval CSP to instantiate the packaged WASM. No remote executable code is loaded. The source, pinned setup, and third-party license notices explain the included vendor files.
 
-web_accessible_resources exposes separator.html only to the same supported website origins. The content script is bundled and loaded directly by Chrome. The model and runtime are loaded from the extension origin, not from a CDN.
+web_accessible_resources exposes separator.html only to the supported website origins (YouTube, and the optional X and Facebook). The content script is bundled and loaded directly by Chrome. The model and runtime are loaded from the extension origin, not from a CDN.
 ```
 
 Add a stable public video URL you have permission to use, and one alternate,

@@ -275,6 +275,8 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
   the manifest's own YouTube content scripts for the allowed sites
   (`chrome.scripting`), and does it again on install, update and startup. A page
   that was open before needs a reload: the scripts must run before the player.
+  In Firefox, an update hands the video over to the new copy on YouTube only; an
+  open X or Facebook page falls silent and reloads.
 - **Not in Safari.** `tools/safari-manifest.mjs` leaves out the sites and
   `scripting`, so the popup does not show the switches there.
 - **Facebook's worker.** Facebook appends its media in a worker where the browser
@@ -320,6 +322,10 @@ the page's. It treats everything from that world as untrusted: messages are
 checked for shape and size before anything acts on them, and the in-player
 controls ignore clicks a script fakes. The most a page can do with forged
 messages is make a video fail closed, for example by saying its stream closed.
+On X and Facebook it can also say that a stream has no sound: the button hides
+and the video plays on in silence, since the original track stays silenced.
+`separator.html` can be loaded by YouTube, X and Facebook, also before the user
+allows the last two, so these sites can tell that Musicless is installed.
 In Firefox it can also make the capture script reload the page, or not reload
 it once Musicless is gone (`alive`), which the page can do itself. In Chrome
 and Firefox it cannot make the music play while Musicless is on (the original

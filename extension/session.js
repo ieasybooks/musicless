@@ -261,11 +261,12 @@ export class Session {
     this.unknownSince = this.streamId ? null : performance.now();
   }
 
-  // Whether there is no sound here to remove music from: a call or a camera, a
-  // video without a sound track, or a muted plain file (X's GIFs).
+  // Whether there is no sound here to remove music from, on X and Facebook: a
+  // call or a camera, a video without a sound track, or a muted plain file (X's
+  // GIFs). The page can claim it of a stream; the original stays silenced.
   soundless() {
     const url = this.sourceUrl;
-    if (!url) return false;
+    if (!ON_SOCIAL_SITE || !url) return false;
     if (isLive(this.video)) return true;
     if (url.startsWith("blob:")) return this.capture.isSilent(this.capture.streamFor(url));
     return !url.startsWith("object:") && !this.audible();

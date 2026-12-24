@@ -42,6 +42,8 @@ async function registerSites() {
   // Updated in place, so a page that loads meanwhile still gets them.
   const known = scripts.filter(({ id }) => registered.includes(id));
   const added = scripts.filter(({ id }) => !registered.includes(id));
+  const old = registered.filter((id) => !scripts.some((script) => script.id === id)); // from an earlier version
+  if (old.length) await chrome.scripting.unregisterContentScripts({ ids: old });
   if (known.length) await chrome.scripting.updateContentScripts(known);
   if (added.length) await chrome.scripting.registerContentScripts(added);
 }

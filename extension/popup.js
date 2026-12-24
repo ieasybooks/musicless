@@ -53,8 +53,13 @@ const optional = chrome.runtime.getManifest().optional_host_permissions ?? [];
 const sites = [...document.querySelectorAll("[data-site]")].map((box) => ({
   box, origins: optional.filter((origin) => `.${new URL(origin.replace("*", "")).hostname}`.endsWith(`.${box.dataset.site}`)),
 }));
+// On while any of the site's addresses is allowed: the scripts run there, and
+// the switch is the way to stop them.
 async function renderSites() {
-  for (const { box, origins } of sites) box.checked = await chrome.permissions.contains({ origins });
+  for (const { box, origins } of sites) {
+    const allowed = await Promise.all(origins.map((origin) => chrome.permissions.contains({ origins: [origin] })));
+    box.checked = allowed.includes(true);
+  }
 }
 if (optional.length) {
   $("sites").hidden = false;

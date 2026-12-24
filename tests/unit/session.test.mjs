@@ -767,7 +767,7 @@ test("in Safari, a hidden audio-interrupted tab detaches without calling play() 
 });
 
 test("a video without a sound track plays on, with nothing to remove", () => {
-  const { session, video, capture } = sessionSandbox();
+  const { session, video, capture } = sessionSandbox({ social: true });
   assert.equal(session.attached, true);
   assert.equal(session.intent.held, true, "held for its first audio");
   capture.silent.add(1);
@@ -782,8 +782,16 @@ test("a video without a sound track plays on, with nothing to remove", () => {
   assert.equal(session.intent.held, true);
 });
 
+test("on YouTube a page cannot say that a video has no sound", () => {
+  const { session, capture } = sessionSandbox();
+  capture.silent.add(1);
+  session.checkSource();
+  assert.equal(session.attached, true);
+  assert.equal(session.status, "starting");
+});
+
 test("a muted plain file (a GIF on X) plays; once it can be heard it fails closed", () => {
-  const { session, video, env } = sessionSandbox({ video: { currentSrc: "https://video.twimg.com/tweet_video/a.mp4", muted: true } });
+  const { session, video, env } = sessionSandbox({ social: true, video: { currentSrc: "https://video.twimg.com/tweet_video/a.mp4", muted: true } });
   assert.equal(session.failure, null);
   assert.equal(session.status, "none");
   assert.equal(video.paused, false);
@@ -797,7 +805,7 @@ test("a muted plain file (a GIF on X) plays; once it can be heard it fails close
 test("a call or a camera preview is left alone, muted or not", () => {
   class MediaStream {}
   for (const muted of [true, false]) {
-    const { session, video, env } = sessionSandbox({ video: { currentSrc: "", src: "", srcObject: new MediaStream(), muted }, globals: { MediaStream } });
+    const { session, video, env } = sessionSandbox({ social: true, video: { currentSrc: "", src: "", srcObject: new MediaStream(), muted }, globals: { MediaStream } });
     session.tick();
     assert.equal(session.status, "none");
     assert.equal(session.failure, null);
@@ -805,7 +813,7 @@ test("a call or a camera preview is left alone, muted or not", () => {
     assert.equal(env.routed, undefined);
   }
   // Another media object (a worker's Media Source) may hold music: held, as before.
-  const { session, video } = sessionSandbox({ video: { currentSrc: "", src: "", srcObject: {}, muted: true }, globals: { MediaStream } });
+  const { session, video } = sessionSandbox({ social: true, video: { currentSrc: "", src: "", srcObject: {}, muted: true }, globals: { MediaStream } });
   assert.equal(session.failure?.reason, "source");
   assert.equal(video.paused, true);
 });

@@ -42,7 +42,10 @@ function browser({ allowed = [], registered = [] } = {}) {
           calls.push("update");
           for (const script of known) scripts.set(script.id, plain(script));
         },
-        unregisterContentScripts: async () => { calls.push("unregister"); scripts.clear(); },
+        unregisterContentScripts: async (filter) => {
+          calls.push("unregister");
+          for (const id of filter?.ids ?? [...scripts.keys()]) scripts.delete(id);
+        },
       },
       storage: { local: { get: async () => ({ engineToken: "kept" }) } },
     },
@@ -83,6 +86,62 @@ test("the registered sites follow the permissions, also after an update of the e
   env.permissions.clear();
   await env.fire("removed");
   assert.equal(env.scripts.size, 0);
+});
+
+test("a script that an earlier version registered and this one has not is removed", async () => {
+  const env = browser({ allowed: [X], registered: [{ id: "site-0" }, { id: "site-9" }] });
+  await env.fire("installed");
+  assert.deepEqual([...env.scripts.keys()], ["site-0", "site-1"]);
+});
+
+// popup.js with its elements and a browser that asks nothing.
+async function popup(allowed) {
+  const permissions = new Set(allowed);
+  const element = (props = {}) => Object.assign(new EventTarget(), { hidden: true, dataset: {}, classList: { toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {} }, props);
+  const elements = new Map();
+  const boxes = ["x.com", "facebook.com"].map((site) => element({ dataset: { site }, checked: false }));
+  const nothing = { addListener() {} };
+  const asked = [];
+  load("popup.js", {
+    document: {
+      documentElement: element(), body: element(), createElement: () => element(),
+      getElementById: (id) => elements.get(id) ?? elements.set(id, element()).get(id),
+      querySelectorAll: (selector) => (selector === "[data-site]" ? boxes : []), querySelector: () => element(),
+    },
+    URL, localizePage() {}, localizeWithGlyph() {}, t: (key) => key, loadSettings: async () => ({ consented: true, autoStart: true }),
+    chrome: {
+      runtime: { getManifest: () => manifest, getURL: (file) => file },
+      storage: { sync: { set: async () => {}, get: async () => ({}) } },
+      permissions: {
+        onAdded: nothing, onRemoved: nothing,
+        contains: async ({ origins }) => origins.every((origin) => permissions.has(origin)),
+        request: async ({ origins }) => { asked.push(["request", plain(origins)]); for (const origin of origins) permissions.add(origin); return true; },
+        remove: async ({ origins }) => { asked.push(["remove", plain(origins)]); for (const origin of origins) permissions.delete(origin); return true; },
+      },
+    },
+  });
+  await flush();
+  return { boxes, asked, section: elements.get("sites") };
+}
+
+test("a switch in the popup asks for its site, and gives all of it back", async () => {
+  const { boxes: [x, facebook], asked, section } = await popup([]);
+  assert.equal(section.hidden, false);
+  assert.deepEqual([x.checked, facebook.checked], [false, false]);
+  facebook.checked = true;
+  facebook.dispatchEvent(new Event("change"));
+  await flush();
+  assert.deepEqual([x.checked, facebook.checked], [false, true]);
+  facebook.checked = false;
+  facebook.dispatchEvent(new Event("change"));
+  await flush();
+  assert.equal(facebook.checked, false);
+  assert.deepEqual(asked, [["request", FACEBOOK], ["remove", FACEBOOK]]);
+});
+
+test("a site allowed only in part still shows as on: its scripts run there", async () => {
+  const { boxes: [, facebook] } = await popup([FACEBOOK[0]]);
+  assert.equal(facebook.checked, true);
 });
 
 test("changes at once are applied one after the other", async () => {
