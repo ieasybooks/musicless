@@ -22,7 +22,6 @@ Build the sets as described below.
 | Capture, workers or playback | `MEDIA_SET=synth QUICK=1 node local.mjs` |
 | Consent, settings, recovery, pages or player controls | `node interface.mjs` and QUICK |
 | Release candidate | The browser tests and listening in step 1 of the [release guide](release.md) |
-| YouTube hover-preview placement | `node interface.mjs` and the live smoke test `node hover-preview.mjs` |
 | YouTube markup or extension loading | `node controls.mjs` or `node loader.mjs`, plus local checks |
 | Memory lifetime or buffer retention | `MEDIA_SET=synth node memory.mjs` and `node soak.mjs` |
 | Firefox only (an update or removal, the leash) | `FIREFOX=<path> MEDIA_SET=synth QUICK=1 node local.mjs` |
@@ -145,8 +144,7 @@ frame of an embedded player, recovery-dialog keyboard focus, tooltip dismissal,
 stable Shorts button placement and the inline glyph in forced-colors mode.
 The corner fixtures cover both directions for a hover preview and a regular
 player, real clicks, and clearing corner offsets when the button moves into
-native controls. A fixture results list checks that the hover-preview smoke
-test skips hidden results and playlists and finds a rebuilt result again. The player UI checks use the real Button module with a fixture
+native controls. The player UI checks use the real Button module with a fixture
 Session. The return checks install the extension and play synthetic media.
 The Session unit tests also cover retrying a failure in place. Set `PORT` to
 choose a local port, or let the suite choose a free one.
@@ -195,22 +193,6 @@ bar when YouTube wraps its captions button, on Shorts it joins the
 Short's own buttons, and in an embedded player it joins the top row of
 buttons. Run it after YouTube changes its player. (The local test page has no
 YouTube controls, so `local.mjs` covers the corner button instead.)
-
-```sh
-node hover-preview.mjs
-```
-
-Live smoke test for YouTube thumbnail previews in English and Arabic. It
-tries the first few rendered search results until a preview plays, then checks
-that the Musicless button is fully visible, takes pointer hits, and sits 8 px
-from the top and side opposite the mute and captions controls. It finds each
-result again by video before hovering it, in case YouTube rebuilt the list. A
-result that leaves the page or never plays is skipped with its reason. Any other error
-stops the test. On success it saves both screenshots under
-`.work/screenshots/`. On failure it saves
-`youtube-hover-preview-<lang>-failure.png` and a `.json` file there with the
-error, page URL, player direction, button and player boxes, and recent page
-errors. CI uses the local `interface.mjs` fixtures for this layout.
 
 ## Android playback
 
