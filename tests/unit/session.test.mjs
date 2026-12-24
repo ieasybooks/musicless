@@ -701,6 +701,17 @@ test("in Safari, a tab asleep before it was hidden lets go of the sound too", as
   assert.equal(env.releases, 1);
 });
 
+test("in Safari, a tab whose video plays its original sound lets go of ours when it is hidden", () => {
+  const doc = { hidden: false };
+  const { session, env } = sessionSandbox({ safari: true, document: doc });
+  session.turnOff();
+  session.tick();
+  assert.equal(env.releases ?? 0, 0, "nothing is let go of while the page is in front");
+  doc.hidden = true;
+  session.tick();
+  assert.equal(env.releases, 1);
+});
+
 test("in Safari, a frozen AudioContext clock restarts at 1x and 0.5x without false positives, and fails closed past the retry cap", async () => {
   for (const rate of [1, 0.5]) {
     const { session, video, graph, engine, env, advance } = sessionSandbox({

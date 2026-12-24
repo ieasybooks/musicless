@@ -590,6 +590,7 @@ export class Session {
     }
     if (!this.on || !this.settings.consented || this.failure) {
       if ((!this.on || !this.settings.consented) && this.intent.held) this.intent.release();
+      if (document.hidden) releaseSafariAudio(this.video); // iOS may suspend the page from here on
       this.update();
       return;
     }

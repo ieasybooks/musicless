@@ -34,14 +34,15 @@ function setAudioSession(type) {
 // gives up the audio session when iOS suspends the page. iOS takes the session
 // anyway, and a page that comes back believing it still has it never asks for
 // it again: every AudioContext then says "running" while its clock stands
-// still. So what is paused in the background lets go of both first, and
-// resumeAudio() takes them back.
+// still, or moves without a sound. So what is paused in the background, or
+// plays its original sound there, lets go of both first, and resumeAudio()
+// takes them back.
 let released = false;
 export function releaseSafariAudio(asleep) {
   if (!IN_SAFARI || !context || context.state !== "running") return;
   for (const video of document.querySelectorAll("video")) {
     // Another video still plays through it, or waits to (playback-intent.js).
-    if (graphs.has(video) && (!video.paused || (video !== asleep && video.dataset.musiclessPlaybackHeld === "1"))) return;
+    if (graphs.get(video)?.silenced && (!video.paused || (video !== asleep && video.dataset.musiclessPlaybackHeld === "1"))) return;
   }
   letGo(context);
 }

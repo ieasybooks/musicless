@@ -280,7 +280,8 @@ test("in Safari, sound paused in the background is let go of and taken back, and
   const safari = copyOf(SAFARI, { AudioContext: FakeContext, navigator, videos });
   const playing = { ...video(), muted: false, paused: false, dataset: {} };
   videos.push(playing);
-  safari.routeElement(playing);
+  const graph = safari.routeElement(playing);
+  safari.setOriginalAudible(graph, false);
   safari.releaseSafariAudio();
   assert.deepEqual(calls, ["new"], "kept while a video plays through it");
   playing.paused = true;
@@ -293,6 +294,11 @@ test("in Safari, sound paused in the background is let go of and taken back, and
   delete playing.dataset.musiclessPlaybackHeld;
   safari.resumeAudio();
   assert.deepEqual(calls.splice(0), ["resume as playback"]);
+  playing.paused = false;
+  safari.setOriginalAudible(graph, true);
+  safari.releaseSafariAudio();
+  safari.resumeAudio();
+  assert.deepEqual(calls.splice(0), ["suspend as auto", "resume as playback"], "let go of while a video plays its own sound");
 
   // Play pressed before the suspension has finished still brings the sound back.
   safari.releaseSafariAudio();
