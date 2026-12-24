@@ -275,14 +275,21 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
   the manifest's own YouTube content scripts for the allowed sites
   (`chrome.scripting`), and does it again on install, update and startup. A page
   that was open before needs a reload: the scripts must run before the player.
-  In Firefox, an update hands the video over to the new copy on YouTube only; an
-  open X or Facebook page falls silent and reloads.
+  Pages open when a site is turned off keep the running scripts until a reload.
+  After an update in Firefox, `background.js` adds the new copy to the open pages
+  of these sites, as Firefox itself does on YouTube (Browser quirks).
 - **Not in Safari.** `tools/safari-manifest.mjs` leaves out the sites and
   `scripting`, so the popup does not show the switches there.
 - **Facebook's worker.** Facebook appends its media in a worker where the browser
   allows Media Source there, out of the page's reach. On facebook.com `capture.js`
   says that it is not allowed (`MediaSource.canConstructInDedicatedWorker`), and
   Facebook uses its player on the main thread.
+- **HE-AAC.** Facebook sends its sound as HE-AAC (`mp4a.40.5`). `demux.js` gives
+  the decoder the rate in the AAC header itself: Firefox fails with the doubled
+  one the MP4 states. Firefox then decodes only the lower half of the band (up to
+  11 kHz), so voices sound a little duller there than in Chrome, and without the
+  delay SBR adds, which `tab-worker.js` puts back. Where workers have no
+  `AudioDecoder` (Firefox for Android), these videos fail closed.
 - **Audio that stops early.** Facebook loads about 4 s of a reel until it plays,
   less than one window (11.9 s), and a held video does not play. After half a
   second of holding, and near the end of the audio made so far, the session lets
@@ -291,7 +298,9 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
 - **Videos without sound.** X plays GIFs as plain files, and sends some videos
   without any audio track. A muted plain file and a stream with only a picture
   get no button and are never held. A `MediaStream` (a call, a camera preview)
-  is left alone too. A plain file that can be heard is held, as on YouTube.
+  is left alone too, also if it carries a broadcast with music. A plain file that
+  can be heard is held, as on YouTube, but only once it is unmuted, so its first
+  moment can be heard.
 - **The button.** Class names on these sites are generated, so nothing depends on
   them. The player is the outermost element that has the size of the video. The
   button is in its top corner, below any site button already there, and hides 3 s

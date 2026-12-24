@@ -64,6 +64,8 @@ export const DEBUG = (() => {
 const objectNames = new WeakMap();
 let objectCount = 0;
 function sourceOf(video) {
+  // A video the site emptied keeps the address it had (feeds do that off screen).
+  if (video.networkState === 0 && !video.src && !video.srcObject) return "";
   const url = video.currentSrc || video.src;
   if (url || !video.srcObject) return url || "";
   if (!objectNames.has(video.srcObject)) objectNames.set(video.srcObject, `object:${++objectCount}`);

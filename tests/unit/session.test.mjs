@@ -782,6 +782,16 @@ test("a video without a sound track plays on, with nothing to remove", () => {
   assert.equal(session.intent.held, true);
 });
 
+test("a video its site emptied has no source to miss, whatever address it still gives", () => {
+  const { session, video, advance } = sessionSandbox({ social: true });
+  Object.assign(video, { src: "", networkState: 0, readyState: 0, paused: true });
+  session.checkSource();
+  advance(5000);
+  session.tick();
+  assert.equal(session.failure, null);
+  assert.equal(session.sourceUrl, "");
+});
+
 test("on YouTube a page cannot say that a video has no sound", () => {
   const { session, capture } = sessionSandbox();
   capture.silent.add(1);

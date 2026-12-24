@@ -51,7 +51,7 @@
   "popup_sites_heading": { "message": "أزل الموسيقى أيضًا في" },
   "site_x": { "message": "X" },
   "site_facebook": { "message": "Facebook" },
-  "popup_sites_hint": { "message": "تستخدم «بلا موسيقى» أيضًا صوت الفيديوهات التي تشاهدها هناك، على جهازك فقط. إذا كان أحد الموقعين مفتوحًا، فأعد تحميل صفحته." },
+  "popup_sites_hint": { "message": "تستخدم «بلا موسيقى» أيضًا صوت الفيديوهات التي تشاهدها هناك، على جهازك فقط. بعد تغيير هذا الخيار، أعد تحميل صفحات الموقع المفتوحة لديك." },
   "link_help": { "message": "مساعدة" },
   "link_help_url": { "message": "https://github.com/ieasybooks/musicless/blob/main/docs/help.ar.md" },
   "link_privacy": { "message": "سياسة الخصوصية" },

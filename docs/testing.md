@@ -196,7 +196,8 @@ YouTube controls, so `local.mjs` covers the corner button instead.)
 
 ## X and Facebook
 
-There is no automatic check: both sites need an account for most pages. After
+The unit tests cover this with stand-ins; no automatic check opens the sites, as
+most of their pages need an account. After
 changing `sites.js`, the popup's switches, `capture.js` or how a held video gets
 its audio, load the extension in a browser that is signed in and check:
 
@@ -204,7 +205,7 @@ its audio, load the extension in a browser that is signed in and check:
 - X: a video post, the timeline, fullscreen, a seek, a GIF (no button, plays on),
   and a video without sound (no button, plays on when unmuted).
 - Facebook: a watch page, fullscreen, a seek, and several Reels in a row with the
-  sound on. Each one starts within a few seconds of loading its first 4 s.
+  sound on, and seeks to about 2 s before a multiple of 11.84 s. Each one starts within a few seconds of loading its first 4 s.
 - The button is clickable, clear of the site's own buttons, and hides when the
   pointer rests.
 

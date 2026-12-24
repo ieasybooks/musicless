@@ -16,7 +16,10 @@ import { applyFades, chunkIndex, chunkStart, RATE, WINDOW_SAMPLES, WINDOW_SECOND
 const WARMUP_SECONDS = 0.25; // decoder pre-roll before a window starts
 const GAP_TOLERANCE = 0.005;
 const LEAD_TOLERANCE = 0.3; // the page asks from 0.25 s before the playhead
-const SHORT_SECONDS = 3.5; // the least a short chunk adds to what can be played
+// Firefox decodes only the lower half of HE-AAC, without SBR and the delay SBR
+// adds (962 samples at the doubled rate), which the video's own sound has.
+const SBR_DELAY = 481;
+const SHORT_SECONDS = 3.5; // the least there is to play once a short chunk is made
 // Encoded audio kept behind the playhead. Players hold at most ~10 minutes of
 // audio in their own buffers; seeking further back makes them append it again.
 // Safari keeps the full 15-minute window so backward seeks into buffered audio
@@ -326,7 +329,9 @@ function shortened(stream, { k, from }) {
   if (last < 0) return null;
   while (last + 1 < list.length && list[last + 1].time <= list[last].time + list[last].duration + GAP_TOLERANCE) last++;
   const reach = Math.min(list[last].time + list[last].duration, chunkStart(k) + WINDOW_SECONDS);
-  if (reach < Math.max(stream.position, start, stream.done.get(k)?.cut ?? 0) + SHORT_SECONDS) return null;
+  // Counted from the playhead: held just before this chunk, a video may have
+  // little more than a second of it. Each new one adds at least a second.
+  if (reach < Math.max(stream.position + SHORT_SECONDS, (stream.done.get(k)?.cut ?? start) + 1)) return null;
   const found = ready(stream, k, from, reach);
   return found && { ...found, short: true };
 }
@@ -354,7 +359,8 @@ async function decode(frames, counts) {
           byRate.set(rate, { channels: [new Float32Array(length), new Float32Array(length)], placed: [] });
         }
         const { channels, placed } = byRate.get(rate);
-        const at = Math.round((data.timestamp / 1e6 - first) * rate);
+        const halved = frames[0].config.doubled && rate === frames[0].config.sampleRate;
+        const at = Math.round((data.timestamp / 1e6 - first) * rate) + (halved ? SBR_DELAY : 0);
         const count = Math.min(data.numberOfFrames, channels[0].length - at);
         placed.push([at, at + count]);
         if (count > 0 && at >= 0) {

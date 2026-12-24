@@ -51,7 +51,7 @@
   "popup_sites_heading": { "message": "Also remove music on", "description": "Over the switches of the sites besides YouTube. The browser asks the user before one is turned on." },
   "site_x": { "message": "X", "description": "The site formerly called Twitter, as it names itself." },
   "site_facebook": { "message": "Facebook", "description": "The site, as it names itself." },
-  "popup_sites_hint": { "message": "Musicless also uses the audio from the videos you watch there, all on your device. If one was already open, reload that page.", "description": "Under the switches of X and Facebook: what turning one on means, and what to do with open tabs." },
+  "popup_sites_hint": { "message": "Musicless also uses the audio from the videos you watch there, all on your device. After changing this, reload the pages you already have open there.", "description": "Under the switches of X and Facebook: what turning one on means, and what to do with open tabs." },
   "link_help": { "message": "Help", "description": "Link to the help: how Musicless works and what to do; reporting a problem is one link further." },
   "link_help_url": { "message": "https://github.com/ieasybooks/musicless#using-musicless", "description": "Not translated: the address of the help in this language (README's \"Using Musicless\"; docs/help.ar.md for Arabic)." },
   "link_privacy": { "message": "Privacy policy" },

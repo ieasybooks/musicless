@@ -19,17 +19,28 @@ test("the sites are optional: no site is added to the ones asked for at install"
 });
 
 // background.js with a browser that keeps registered scripts and permissions.
-function browser({ allowed = [], registered = [] } = {}) {
+function browser({ allowed = [], registered = [], firefox = false, tabs = [] } = {}) {
   const permissions = new Set(allowed);
   const scripts = new Map(registered.map((script) => [script.id, script]));
   const calls = [];
   const events = {};
+  const injected = [];
+  const base = firefox ? "moz-extension://id/" : "chrome-extension://id/";
+  // As Firefox gives it: files as full addresses, and null for what is absent.
+  const given = !firefox ? manifest : { ...manifest, content_scripts: manifest.content_scripts.map((script) => (
+    { ...script, js: script.js.map((file) => base + file), css: script.css?.map((file) => base + file) ?? null })) };
   const event = (name) => ({ addListener: (fn) => { (events[name] ??= []).push(fn); } });
   load("background.js", {
     chrome: {
-      runtime: { getManifest: () => manifest, getURL: (file) => file, onInstalled: event("installed"), onStartup: event("startup"), onMessage: event("message") },
-      permissions: { contains: async ({ origins }) => origins.every((origin) => permissions.has(origin)), onAdded: event("added"), onRemoved: event("removed") },
+      runtime: { getManifest: () => given, getURL: (file) => base + file, onInstalled: event("installed"), onStartup: event("startup"), onMessage: event("message") },
+      tabs: { query: async () => tabs },
+      permissions: { getAll: async () => ({ origins: [...permissions] }), contains: async ({ origins }) => origins.every((origin) => permissions.has(origin)), onAdded: event("added"), onRemoved: event("removed") },
       scripting: {
+        insertCSS: async ({ target, files }) => { injected.push([target.tabId, plain(target.frameIds), plain(files)]); },
+        executeScript: async ({ target, files, world, func }) => {
+          if (func) return tabs.find(({ id }) => id === target.tabId).frames.map((result, frameId) => ({ frameId, result }));
+          injected.push([target.tabId, plain(target.frameIds), plain(files), world]);
+        },
         getRegisteredContentScripts: async () => [...scripts.values()],
         registerContentScripts: async (added) => {
           calls.push("register");
@@ -51,7 +62,7 @@ function browser({ allowed = [], registered = [] } = {}) {
     },
   });
   return {
-    permissions, scripts, calls,
+    permissions, scripts, calls, injected,
     async fire(name) {
       for (const fn of events[name]) fn({ reason: "update" });
       await flush();
@@ -64,6 +75,9 @@ test("an allowed site gets the manifest's own content scripts, in both worlds", 
   await env.fire("added");
   const [page, content] = [...env.scripts.values()];
   assert.deepEqual(page, { id: "site-0", matches: [X], js: ["capture.js", "intent.js"], css: [], world: "MAIN", runAt: "document_start", allFrames: true, persistAcrossSessions: true });
+  const firefox = browser({ allowed: [X], firefox: true });
+  await firefox.fire("added");
+  assert.deepEqual([...firefox.scripts.values()], [page, content], "Firefox takes paths, not the addresses it gives");
   assert.deepEqual(content, { id: "site-1", matches: [X], js: ["content.bundle.js"], css: ["content.css"], world: "ISOLATED", runAt: "document_start", allFrames: true, persistAcrossSessions: true });
 });
 
@@ -142,6 +156,20 @@ test("a switch in the popup asks for its site, and gives all of it back", async 
 test("a site allowed only in part still shows as on: its scripts run there", async () => {
   const { boxes: [, facebook] } = await popup([FACEBOOK[0]]);
   assert.equal(facebook.checked, true);
+});
+
+test("an update in Firefox goes on in the open pages where the old version ran; Chrome's old copy handles its own", async () => {
+  const tabs = [{ id: 1, frames: [true, false, true] }, { id: 2, frames: [false] }];
+  const chrome = browser({ allowed: [X], tabs });
+  await chrome.fire("installed");
+  assert.deepEqual(chrome.injected, []);
+  const firefox = browser({ allowed: [X], tabs, firefox: true });
+  await firefox.fire("installed");
+  assert.deepEqual(firefox.injected, [
+    [1, [0, 2], ["capture.js", "intent.js"], "MAIN"],
+    [1, [0, 2], ["content.css"]],
+    [1, [0, 2], ["content.bundle.js"], "ISOLATED"],
+  ]);
 });
 
 test("changes at once are applied one after the other", async () => {

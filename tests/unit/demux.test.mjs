@@ -75,11 +75,24 @@ test("fragmented MP4/AAC: frames, timestamps and decoder config", () => {
   const { demuxer, frames } = parse(MP4, fixture("aac.mp4"), [10000]);
   assert.equal(demuxer.config.codec, "mp4a.40.2");
   assert.equal(demuxer.config.sampleRate, 44100);
+  assert.equal(demuxer.config.doubled, false);
   assert.equal(demuxer.config.numberOfChannels, 2);
   assert.ok(Math.abs(frames[1].duration - 1024 / 44100) < 1e-9);
   const total = frames.reduce((sum, f) => sum + f.duration, 0);
   assert.ok(Math.abs(total - 3) < 0.1, `about 3 s of audio, got ${total}`);
   assertContiguous(frames);
+});
+
+test("HE-AAC gives the decoder the rate its own header states, not the doubled one (Firefox fails with that)", () => {
+  const bytes = fixture("aac.mp4").slice();
+  const at = bytes.findIndex((_, i) => bytes[i] === 0x05 && bytes[i + 4] === 0x05 && bytes[i + 5] === 0x12 && bytes[i + 6] === 0x10);
+  const short = bytes.findIndex((_, i) => bytes[i] === 0x02 && bytes[i + 1] === 0x12 && bytes[i + 2] === 0x10);
+  const asc = at >= 0 ? at + 5 : short + 1;
+  assert.ok(asc > 0, "the fixture's AudioSpecificConfig");
+  bytes.set([0x13, 0x90], asc); // 22,050 Hz; the sample entry still says 44,100
+  const { demuxer } = parse(MP4, bytes, [10000]);
+  assert.equal(demuxer.config.sampleRate, 22050);
+  assert.equal(demuxer.config.doubled, true);
 });
 
 test("encrypted MP4 (Common Encryption) is reported as protected", () => {

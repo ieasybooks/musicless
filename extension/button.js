@@ -482,7 +482,7 @@ export class Button {
     this.recovery.hidden = false;
     document.addEventListener("keydown", this.onKeys, true);
     this.positionPanel();
-    if (focus && !typing()) (this.retryBtn.hidden ? this.recovery : this.retryBtn).focus();
+    if (focus && !typing()) (this.retryBtn.hidden ? this.recovery : this.retryBtn).focus({ preventScroll: ON_SOCIAL_SITE });
   }
 
   closeRecovery() {
