@@ -16,6 +16,7 @@ import { chunkIndex, chunkStart, OVERLAP_SAMPLES, RATE } from "./grid.js";
 import { createFailure } from "./failures.js";
 import { reloadPage } from "./navigation.js";
 import { PlaybackIntent } from "./playback-intent.js";
+import { ON_SOCIAL_SITE } from "./sites.js";
 import { StretchedPlayback } from "./stretch.js";
 
 const AHEAD = 6; // chunks kept ready ahead of the playhead
@@ -29,6 +30,13 @@ const UNKNOWN_SOURCE_MS = 2000;
 const STALL_MS = 400; // playing, but the clock has not moved for this long
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
 const MAX_CTX_REFRESHES = 2; // fail closed if recreated contexts stay frozen
+// Facebook loads only the first seconds of a reel (about 4) until it plays on:
+// less than a whole window. A video held for the rest of one would never get it,
+// so near the end of the audio it has, the worker may make a chunk from the part
+// that is there (tab-worker.js).
+const TAKES_SHORT = ON_SOCIAL_SITE;
+const SHORT_LEAD = 4;
+const SHORT_HOLD_MS = 500; // a video that is held gets this long to load the whole window
 // Paused, ended or muted this long: let the engine go. Shorter on Safari,
 // where each tab owns a dedicated model worker (~250-340 MiB).
 const SLEEP_MS = IN_SAFARI ? 30 * 1000 : 2 * 60 * 1000;
@@ -56,11 +64,17 @@ export const DEBUG = (() => {
 const objectNames = new WeakMap();
 let objectCount = 0;
 function sourceOf(video) {
+  // A video the site emptied keeps the address it had (feeds do that off screen).
+  if (video.networkState === 0 && !video.src && !video.srcObject) return "";
   const url = video.currentSrc || video.src;
   if (url || !video.srcObject) return url || "";
   if (!objectNames.has(video.srcObject)) objectNames.set(video.srcObject, `object:${++objectCount}`);
   return objectNames.get(video.srcObject);
 }
+
+// A call or a camera preview (X and Facebook have both): not a video to remove
+// music from, and never one to pause.
+const isLive = (video) => typeof MediaStream !== "undefined" && video.srcObject instanceof MediaStream;
 
 export class Session {
   constructor(video, { capture, engine, settings, onChange = () => {} }) {
@@ -236,12 +250,7 @@ export class Session {
     const url = this.sourceUrl;
     this.stats.started = performance.now();
     if (!url || !this.settings.consented) return; // nothing loaded yet, or nothing may be read yet
-    if (!url.startsWith("blob:")) {
-      // A plain file or a media object: nothing was captured, and routing a
-      // cross-origin file through Web Audio could silence it for good. Hold it instead.
-      this.fail("source");
-      return;
-    }
+    if (!url.startsWith("blob:")) return; // a plain file or a media object (tick)
     try {
       this.graph = routeElement(this.video);
     } catch (error) {
@@ -252,6 +261,21 @@ export class Session {
     this.applyVolume();
     this.streamId = this.capture.streamFor(url);
     this.unknownSince = this.streamId ? null : performance.now();
+  }
+
+  // Whether there is no sound here to remove music from, on X and Facebook: a
+  // call or a camera, a video without a sound track, or a muted plain file (X's
+  // GIFs). The page can claim it of a stream; the original stays silenced.
+  soundless() {
+    const url = this.sourceUrl;
+    if (!ON_SOCIAL_SITE || !url) return false;
+    if (isLive(this.video)) return true;
+    if (url.startsWith("blob:")) return this.capture.isSilent(this.capture.streamFor(url));
+    return !url.startsWith("object:") && !this.audible();
+  }
+
+  audible() {
+    return !isMuted(this.video) && this.video.volume > 0;
   }
 
   // Stop separating (the stream, scheduled audio and chunks); keeps on/off and routing.
@@ -281,6 +305,7 @@ export class Session {
     this.idleSince = null;
     if (this.intent.held) this.holdStarted = performance.now();
     this.requested = null; // forces a fresh request list
+    for (const [k, { short }] of this.chunks) if (short) this.chunks.delete(k);
     this.unchecked = new Set(this.chunks.keys());
     this.workerId = this.engine.attach(this);
     this.capture.subscribe(this.streamId, this);
@@ -371,7 +396,7 @@ export class Session {
     const buffer = ctx.createBuffer(2, message.left.length, RATE);
     buffer.copyToChannel(message.left, 0);
     buffer.copyToChannel(message.right, 1);
-    this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print });
+    this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print, short: !!message.short });
     this.unchecked.delete(message.k);
     this.stats.made++;
     if (DEBUG) {
@@ -551,14 +576,28 @@ export class Session {
       this.update();
       return;
     }
+    if (this.soundless()) {
+      // Nothing to wait for, and nothing to hold.
+      this.detach();
+      if (this.intent.held) this.intent.release();
+      this.update();
+      return;
+    }
+    if (this.sourceUrl && !this.sourceUrl.startsWith("blob:")) {
+      // A plain file or a media object: nothing was captured, and routing a
+      // cross-origin file through Web Audio could silence it for good. Hold it instead.
+      this.fail("source");
+      return;
+    }
     const video = this.video;
     // Work only while the video can be heard; a paused one is prepared ahead of play.
-    const audible = !isMuted(video) && video.volume > 0;
+    const audible = this.audible();
     if (!this.streamId) {
       // No source at all (between videos): nothing can play, so nothing to hold.
       // A source whose audio is not (or no longer) captured is held meanwhile.
       if (!this.sourceUrl) {
-        if (this.intent.held) this.intent.release();
+        if (this.intent.held && video.currentSrc) this.intent.drop();
+        else if (this.intent.held) this.intent.release();
       } else if (this.intent.wantsPlay && !video.ended && audible && (video.readyState >= 3 || this.intent.held)) {
         this.hold();
       }
@@ -608,16 +647,22 @@ export class Session {
     // Ask for the current chunk first (from the playhead), then the ones ahead.
     const want = [];
     for (let i = k; i <= Math.min(k + AHEAD, last); i++) {
-      if (!this.chunks.has(i)) want.push({ k: i, from: i === k ? Math.max(0, time - 0.25) : chunkStart(i) });
+      const chunk = this.chunks.get(i);
+      if (!chunk || chunk.short) want.push({ k: i, from: i === k ? Math.max(0, time - 0.25) : chunkStart(i) });
     }
     const playing = this.intent.wantsPlay && !video.ended;
+    // Where the audio made so far ends. Near it, a video that is held there goes
+    // on asking for the part that is there; held elsewhere, it waits first.
+    const end = want.length ? this.chunks.get(want[0].k)?.cut ?? chunkStart(want[0].k) : Infinity;
+    const short = TAKES_SHORT && playing && ((time < end && time > end - SHORT_LEAD) ||
+      (this.intent.held && performance.now() - this.holdStarted > SHORT_HOLD_MS));
     const key = want.map((w) => w.k).join();
     const asked = this.requested;
-    if (!asked || forget.length || key !== asked.key || playing !== asked.playing || !Object.is(video.duration, asked.duration) ||
+    if (!asked || forget.length || key !== asked.key || playing !== asked.playing || short !== asked.short || !Object.is(video.duration, asked.duration) ||
         Math.abs(time - asked.time) > 30) {
-      this.requested = { key, playing, time, duration: video.duration };
-      const have = [...this.chunks].map(([i, { cut, print }]) => ({ k: i, cut, print }));
-      this.engine.post({ type: "want", streamId: this.workerId, chunks: want, forget, have, duration: video.duration, playing, position: time });
+      this.requested = { key, playing, short, time, duration: video.duration };
+      const have = [...this.chunks].filter(([, chunk]) => !chunk.short).map(([i, { cut, print }]) => ({ k: i, cut, print }));
+      this.engine.post({ type: "want", streamId: this.workerId, chunks: want, forget, have, duration: video.duration, playing, short, position: time });
     }
 
     // Hold the video rather than play music while the audio it needs is missing,
@@ -633,7 +678,8 @@ export class Session {
       return;
     }
     const lead = this.intent.held ? 3 : 0.5;
-    const needed = !blocked && this.playable(k, time) &&
+    const here = this.chunks.get(k);
+    const needed = !blocked && this.playable(k, time) && !(here.short && time > here.cut - lead) &&
       (k >= last || time < chunkStart(k + 1) - lead || this.playable(k + 1, chunkStart(k + 1)));
     if (needed || !playing || !audible) {
       if (this.intent.held) this.intent.release();
@@ -715,6 +761,7 @@ export class Session {
   // ---- state for the button ---------------------------------------------------
 
   computeStatus() {
+    if (!this.failure && this.soundless()) return "none"; // no button either
     if (!this.settings.consented) return "setup";
     if (!this.on) return "off";
     if (this.failure) return "failed";

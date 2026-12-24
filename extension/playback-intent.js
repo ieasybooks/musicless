@@ -72,6 +72,14 @@ export class PlaybackIntent {
     if (this.wantsPlay && this.video.paused) this._command("play");
   }
 
+  // The site emptied the video, which pauses it: there is nothing to resume, and
+  // a play() now would start whatever the site puts in it next.
+  drop() {
+    this.held = false;
+    this.wantsPlay = false;
+    this._mark();
+  }
+
   dispose({ restore = false } = {}) {
     if (this.disposed) return;
     this.disposed = true;

@@ -11,6 +11,7 @@ import { Engine } from "./engine.js";
 import { DEBUG, Session } from "./session.js";
 import { reloadPage } from "./navigation.js";
 import { loadSettings, onSettingsChanged, settings } from "./settings.js";
+import { ON_SOCIAL_SITE, wholePlayer } from "./sites.js";
 
 const capture = new CaptureBus();
 const engine = new Engine();
@@ -30,7 +31,7 @@ function pickHost(video) {
   let node = video.parentElement;
   while (node && node !== document.body) {
     const rect = node.getBoundingClientRect();
-    if (rect.width >= 240 && rect.height >= 135) return node;
+    if (rect.width >= 240 && rect.height >= 135) return ON_SOCIAL_SITE ? wholePlayer(node) : node;
     node = node.parentElement;
   }
   return null;

@@ -1,7 +1,8 @@
 # How Musicless works
 
 Musicless separates the voices from YouTube's audio in the browser, while the
-video plays, and plays them in place of the original track.
+video plays, and plays them in place of the original track. On X and Facebook it
+does the same once the user allows the site ([X and Facebook](#x-and-facebook)).
 
 ```
  page world                     content script (isolated world)         extension frame (invisible)
@@ -34,9 +35,10 @@ video plays, and plays them in place of the original track.
 | `model-worker.js`, `model.js` | Runs the model (one shared worker across tabs in Chrome and Firefox; a dedicated worker per tab in Safari because WebKit's `SharedWorker` cannot load `safari-web-extension://` imports). A priority queue puts the chunk a playing video needs first. |
 | `failures.js`, `navigation.js` | Failure messages and recovery actions in one policy; position-preserving page reloads shared by recovery and Back to the video. |
 | `player-glyph.js` | Geometry shared by the player button and the static glyph generator in `tools/icons.mjs`. |
+| `sites.js` | X and Facebook: whether the page is on one of them, the player around a video there, and a place for the button clear of the site's own. |
 | `grid.js` | The model's numbers and the fixed window grid, shared by both sides (`tests/reference.py` mirrors them). |
 | `stretch.js`, `third_party/soundtouch` | Pitch-preserving time-stretch for speeds other than 1x, made a slice at a time from where playback is. |
-| `popup.*`, `welcome.*`, `background.js`, `settings.js` | The toolbar popup, the first-run page, and the stored values: the automatic-removal setting and whether the user chose **Turn on Musicless** (`chrome.storage.sync`), the frame's token (`chrome.storage.local`), and the tab/frame/document identifiers for **Back to the video**, cleared on return or browser-session end (`chrome.storage.session`). |
+| `popup.*`, `welcome.*`, `access.js`, `background.js`, `settings.js` | The toolbar popup, the first-run page, the browser's question for X and Facebook, and the stored values: the automatic-removal setting and whether the user chose **Turn on Musicless** (`chrome.storage.sync`), the content scripts on X and Facebook, the frame's token (`chrome.storage.local`), and the tab/frame/document identifiers for **Back to the video**, cleared on return or browser-session end (`chrome.storage.session`). |
 
 ## Where to make a change
 
@@ -44,6 +46,7 @@ video plays, and plays them in place of the original track.
 | --- | --- |
 | Keep or reject encoded page audio | `capture.js` owns capture; `capture-bus.js` validates its untrusted messages. Worker parsing starts in `demux.js`. |
 | Play, pause, seek or change speed | `session.js` owns the video lifecycle; `playback-intent.js` distinguishes the user's choice from a processing hold. |
+| Work on another site | `optional_host_permissions` and `web_accessible_resources` in the manifest, `access.js` and its texts, and `sites.js`. `background.js` registers the scripts. See X and Facebook. |
 | Choose recovery actions or messages | Add the reason's policy in `failures.js`; Session executes its action and Button renders it. Catalog wording remains in `_locales/`. |
 | Read settings or react to consent | `settings.js` starts its storage mirror on `loadSettings()`. `main.js` passes that mirror into each Session. Defaults apply to each new source. |
 | Change worker availability handling | `engine.js` owns the page/frame connection; `model-client.js` owns the tab/shared-worker connection. Their timeouts cover different boundaries. |
@@ -263,12 +266,55 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
     `tabs.sendMessage` by `documentId` alone (Safari rejects passing both
     `frameId` and `documentId`).
 
+## X and Facebook
+
+- **Permission.** The manifest lists them under `optional_host_permissions`, so
+  updating asks for nothing new. `access.js` asks the browser for both at once, when
+  the user chooses **Turn on Musicless** or turns on automatic removal in the
+  popup. While they are not allowed (the user said no, or had Musicless before),
+  the popup shows one button for them. The user takes the permission back in the
+  browser's settings. The permission itself is the setting; nothing is stored,
+  and the popup's switch sets the default there too. `background.js` registers
+  the manifest's own YouTube content scripts for the allowed sites
+  (`chrome.scripting`), and does it again on install, update and startup. A page
+  that was open before needs a reload: the scripts must run before the player.
+  Pages open when the permission is taken back keep the running scripts until a reload.
+  After an update in Firefox, `background.js` adds the new copy to the open pages
+  of these sites, as Firefox itself does on YouTube (Browser quirks).
+- **Not in Safari.** `tools/safari-manifest.mjs` leaves out the sites and
+  `scripting`, so nothing asks for them there.
+- **Facebook's worker.** Facebook appends its media in a worker where the browser
+  allows Media Source there, out of the page's reach. On facebook.com `capture.js`
+  says that it is not allowed (`MediaSource.canConstructInDedicatedWorker`), and
+  Facebook uses its player on the main thread.
+- **HE-AAC.** Facebook sends its sound as HE-AAC (`mp4a.40.5`). `demux.js` gives
+  the decoder the rate in the AAC header itself: Firefox fails with the doubled
+  one the MP4 states. Firefox then decodes only the lower half of the band (up to
+  11 kHz), so voices sound a little duller there than in Chrome, and without the
+  delay SBR adds, which `tab-worker.js` puts back. Where workers have no
+  `AudioDecoder` (Firefox for Android), these videos fail closed.
+- **Audio that stops early.** Facebook loads about 4 s of a reel until it plays,
+  less than one window (11.9 s), and a held video does not play. After half a
+  second of holding, and near the end of the audio made so far, the session lets
+  the worker make a *short* chunk from the part that is there. It plays up to its
+  cut, and the whole chunk replaces it when the rest has loaded.
+- **Videos without sound.** X plays GIFs as plain files, and sends some videos
+  without any audio track. A muted plain file and a stream with only a picture
+  get no button and are never held. A `MediaStream` (a call, a camera preview)
+  is left alone too, also if it carries a broadcast with music. A plain file that
+  can be heard is held, as on YouTube, but only once it is unmuted, so its first
+  moment can be heard.
+- **The button.** Class names on these sites are generated, so nothing depends on
+  them. The player is the outermost element that has the size of the video. The
+  button is in its top corner, below any site button already there, and hides 3 s
+  after the pointer last moved over the player.
+
 ## Messages
 
 | Between | Channel | Messages | Checked by |
 | --- | --- | --- | --- |
 | Content script → `capture.js` | `window.postMessage`, `musicless: "control"` | `hello` (announce your streams), `consent` (whether audio may be kept), `subscribe` (replay a stream's audio, then send its appends as they come), and in Firefox `alive` (this copy runs) | `capture.js` reads only these four; a page can post them too |
-| `capture.js` → content script | `window.postMessage`, `musicless: "capture"` | `stream` (an id and its `blob:` URL), `closed`, `replay` (the audio kept so far, and whether some went by unkept), `event` (one new entry) | `capture-bus.js`: shapes, types, finite numbers, sizes |
+| `capture.js` → content script | `window.postMessage`, `musicless: "capture"` | `stream` (an id, its `blob:` URL, and `silent`: it carries only a picture), `closed`, `replay` (the audio kept so far, and whether some went by unkept), `event` (one new entry) | `capture-bus.js`: shapes, types, finite numbers, sizes |
 | `intent.js` → content script | a `musicless:playback-intent` event on the `<video>` | the page's own `play()` or `pause()` | `playback-intent.js`: a boolean, nothing else |
 | Content script ⇄ `safari-silence.js` (Safari) | `video.dataset` (`musiclessNativeSilence`, `musiclessUserMuted`) | native silence active flag and logical user mute state | `session.js` re-asserts native silence and `video.muted = true` from the isolated world |
 | Content script → service worker | `chrome.runtime.sendMessage` | `engine-token`, `open-welcome` | Only the extension's own scripts can send these |
@@ -288,6 +334,10 @@ the page's. It treats everything from that world as untrusted: messages are
 checked for shape and size before anything acts on them, and the in-player
 controls ignore clicks a script fakes. The most a page can do with forged
 messages is make a video fail closed, for example by saying its stream closed.
+On X and Facebook it can also say that a stream has no sound: the button hides
+and the video plays on in silence, since the original track stays silenced.
+`separator.html` can be loaded by YouTube, X and Facebook, also before the user
+allows the last two, so these sites can tell that Musicless is installed.
 In Firefox it can also make the capture script reload the page, or not reload
 it once Musicless is gone (`alive`), which the page can do itself. In Chrome
 and Firefox it cannot make the music play while Musicless is on (the original
@@ -304,8 +354,9 @@ In Firefox the page can also reach the leash Musicless leaves on each video it
 routes, and the mark on a video it holds (Browser quirks): with them it can at
 most silence that video, or play it.
 
-The extension makes no network requests, has no remote code, and asks for one
-permission (`storage`) plus access to YouTube's pages. The release cannot
+The extension makes no network requests, has no remote code, and asks at
+install for `storage`, `scripting` (to add its own scripts on X and Facebook,
+where the user allowed them) and access to YouTube's pages. The release cannot
 record or export audio. The test harness adds the recorder and state hooks
 from `tests/diagnostics/` only to its own copy of the extension, with a key
 in that copy's manifest.

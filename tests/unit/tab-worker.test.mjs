@@ -66,7 +66,7 @@ function workerSandbox({ supported = true, configure = null, safari = false } = 
     } : createDemuxer(mime),
     analyze: () => ({ spec: null, magnitude: new Float32Array(8) }),
     resample: (channels, rate, start, toStart, count) => {
-      resampled.push({ rate, start, length: channels[0].length });
+      resampled.push({ rate, start, length: channels[0].length, silence: channels[0].findIndex((sample) => sample !== 0) });
       return [new Float32Array(count), new Float32Array(count)];
     },
     synthesize: () => ({ left: new Float32Array(grid.WINDOW_SAMPLES), right: new Float32Array(grid.WINDOW_SAMPLES) }),
@@ -116,8 +116,8 @@ function workerSandbox({ supported = true, configure = null, safari = false } = 
       }
       for (const entry of entries) w.send({ type: "entries", streamId: id, entries: [entry] });
     },
-    want(id, chunks, { playing = true, position = 0, duration = 600, forget = [] } = {}) {
-      w.send({ type: "want", streamId: id, chunks, forget, duration, playing, position });
+    want(id, chunks, { playing = true, position = 0, duration = 600, forget = [], short = false } = {}) {
+      w.send({ type: "want", streamId: id, chunks, forget, duration, playing, short, position });
     },
     runs() { return modelPort.sent.filter((message) => message.type === "run"); },
     // Answers the shared model's oldest unanswered run.
@@ -419,6 +419,94 @@ test("chunks kept from an earlier worker are made again if their audio changed o
   assert.deepEqual(gone.changed(), [[0]]);
 });
 
+// A site may not load the rest of a window until the video plays on.
+test("the first chunk a page waits for is made from the part that is there if the page takes it, then in full", async () => {
+  const w = workerSandbox();
+  w.start();
+  w.ready();
+  w.stream(1);
+  const second = grid.chunkStart(1);
+  const wanted = [1, 2].map((k) => ({ k, from: grid.chunkStart(k) }));
+  const position = second - 0.2;
+  const step = async () => {
+    await w.advance();
+    if (w.runs().some((run) => !run.answered)) w.answer();
+    await w.advance();
+    return w.chunks(1).map(({ k, cut, short }) => ({ k, cut, short }));
+  };
+  w.feed(1, 14); // about 3 s into chunk 1
+  w.want(1, wanted, { position, short: true });
+  assert.deepEqual(await step(), [], "too little to be worth it");
+  w.feed(1, 6, { from: PASS_SECONDS * Math.ceil(14 / PASS_SECONDS), header: false });
+  w.want(1, wanted, { position });
+  assert.deepEqual(await step(), [], "not unless the page takes it");
+  w.want(1, wanted, { position, short: true });
+  const [part, ...others] = await step();
+  assert.equal(others.length, 0);
+  assert.equal(part.k, 1);
+  assert.equal(part.short, true);
+  const held = w.held(1).last;
+  assert.ok(Math.abs(part.cut - held) < 0.02, `cut where the audio ends, ${part.cut} of ${held}`);
+  assert.equal((await step()).length, 1, "and not made again from the same audio");
+  w.feed(1, 9, { from: PASS_SECONDS * Math.round(held / PASS_SECONDS), header: false });
+  const all = await step();
+  assert.equal(all.length, 2);
+  assert.deepEqual({ k: all[1].k, short: all[1].short }, { k: 1, short: false }, "the whole one follows");
+  assert.deepEqual(w.changed(), [], "and the page keeps playing the part until it has it");
+});
+
+test("held a little before a chunk, a video gets it from what little of it is there", async () => {
+  // Facebook loads about 4 s past a playhead that is held; the session waits for 3.
+  for (const [before, loaded] of [[0.5, 4.1], [1.9, 4], [2.6, 3.6], [2.95, 3.6]]) {
+    const w = workerSandbox();
+    w.start();
+    w.ready();
+    w.stream(1);
+    const position = grid.chunkStart(1) - before;
+    w.feed(1, 2.5 * PASS_SECONDS, { from: position + loaded - 3 * PASS_SECONDS }); // three passes, to that end
+    assert.ok(Math.abs(w.held(1).last - position - loaded) < 0.03);
+    w.want(1, [1, 2].map((k) => ({ k, from: grid.chunkStart(k) })), { position, short: true });
+    await w.advance();
+    if (w.runs().length) w.answer();
+    await w.advance();
+    assert.deepEqual(w.chunks(1).map(({ k, short }) => ({ k, short })), [{ k: 1, short: true }], `${before} s before, ${loaded} s loaded`);
+  }
+});
+
+test("other audio over a short chunk drops it at once", async () => {
+  const w = workerSandbox();
+  w.start();
+  w.ready();
+  w.stream(1);
+  w.feed(1, 8);
+  w.want(1, [{ k: 0, from: 0 }], { short: true });
+  await w.advance();
+  w.answer();
+  await w.advance();
+  assert.equal(w.chunks(1)[0].short, true);
+  w.feed(1, 3, { other: true });
+  await w.advance();
+  assert.deepEqual(w.changed(), [[0]]);
+});
+
+test("other audio where a short chunk's audio was removed drops it too; the same audio does not", async () => {
+  for (const other of [false, true]) {
+    const w = workerSandbox();
+    w.start();
+    w.ready();
+    w.stream(1);
+    w.feed(1, 8);
+    w.want(1, [{ k: 0, from: 0 }], { short: true });
+    await w.advance();
+    w.answer();
+    await w.advance();
+    w.entry(1, { kind: "remove", bufferId: 2, start: 0, end: Infinity });
+    w.feed(1, 3, { header: false, other });
+    await w.advance();
+    assert.deepEqual(w.changed(), other ? [[0]] : []);
+  }
+});
+
 test("a chunk an earlier worker cut short at the stream's end is made again when the stream goes on", async () => {
   const first = workerSandbox();
   first.start();
@@ -673,4 +761,20 @@ test("in Safari, seeking back more than 3 minutes into still-buffered audio keep
   w.addRaw(1, frames(300, 24, 2 ** 20)); // 24 MiB of frames ahead of playhead
   await w.advance();
   assert.ok(w.held(1).bytes <= 16 * 2 ** 20, `${w.held(1).bytes / 2 ** 20} MiB`);
+});
+
+test("HE-AAC decoded at half its rate (Firefox) gets back the delay SBR adds", async () => {
+  for (const [doubled, silence] of [[true, 481], [false, 0]]) {
+    const w = workerSandbox();
+    w.start();
+    w.ready();
+    w.stream(1);
+    const duration = 1024 / 22050;
+    const frames = Array.from({ length: 300 }, (_, i) => ({ time: i * duration, duration, data: new Uint8Array([i & 255]) }));
+    w.addRaw(1, frames, { codec: "mp4a.40.5", sampleRate: 22050, numberOfChannels: 2, doubled });
+    w.want(1, [{ k: 0, from: 0 }]);
+    await w.advance();
+    assert.equal(w.resampled.length, 1);
+    assert.equal(w.resampled[0].silence, silence);
+  }
 });

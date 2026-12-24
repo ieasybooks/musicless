@@ -38,7 +38,7 @@ The video on the website plays in YouTube's player when you choose to play it. Y
 ## Advertising and analytics
 Musicless has no ads and doesn't track you across apps or websites. Neither the extension nor the website uses analytics. We don't sell any data or use it for advertising. Musicless's use of information follows the Chrome Web Store User Data Policy, including its Limited Use requirements.
 ## Permissions
-Musicless doesn't ask for access to your location, camera, microphone or contacts. It works only on YouTube pages and on YouTube players embedded in other websites.
+Musicless doesn't ask for access to your location, camera, microphone or contacts. It works on YouTube pages and on YouTube players embedded in other websites, and on X and Facebook, including Facebook videos embedded in other websites, only if you allow it there. You can take that back at any time.
 ## Contact and privacy requests
 If you write to us, we receive what you send, such as your name, email address and message, and use it only to reply to you. To ask about privacy, or to have your messages deleted, email [easybooksdev@gmail.com](mailto:easybooksdev@gmail.com).
 ## Changes to this policy
@@ -58,7 +58,7 @@ We publish the current version of this policy, and the date it was last updated,
 ## الإعلانات والإحصاءات
 لا تعرض الإضافة إعلانات، ولا تتتبّعك في التطبيقات أو المواقع الأخرى. ولا تستخدم هي ولا موقعها أي أدوات لجمع الإحصاءات. ولا نبيع أي بيانات، ولا نستخدمها لأغراض إعلانية. ويلتزم استخدام «بلا موسيقى» للمعلومات بسياسة بيانات المستخدمين في سوق Chrome الإلكتروني، بما في ذلك متطلبات «الاستخدام المحدود».
 ## الأذونات
-لا تطلب الإضافة إذن الوصول إلى موقعك الجغرافي أو الكاميرا أو الميكروفون أو جهات الاتصال. ولا تعمل إلا في صفحات YouTube، وفي مشغّلات YouTube المضمّنة في المواقع الأخرى.
+لا تطلب الإضافة إذن الوصول إلى موقعك الجغرافي أو الكاميرا أو الميكروفون أو جهات الاتصال. وتعمل في صفحات YouTube، وفي مشغّلات YouTube المضمّنة في المواقع الأخرى، ولا تعمل في X وFacebook، بما في ذلك فيديوهات Facebook المضمّنة في المواقع الأخرى، إلا إذا سمحت لها بذلك، ويمكنك سحب الإذن متى شئت.
 ## التواصل وطلبات الخصوصية
 إذا راسلتنا، نتلقى ما ترسله إلينا، كاسمك وبريدك الإلكتروني ونص رسالتك، ولا نستخدمه إلا للرد عليك. ولأي سؤال عن الخصوصية، أو لطلب حذف رسائلك، راسلنا على [easybooksdev@gmail.com](mailto:easybooksdev@gmail.com).
 ## تحديثات هذه السياسة
@@ -70,7 +70,7 @@ These terms cover your use of the Musicless browser extension and the musicless.
 ## Using Musicless
 Use Musicless lawfully and respectfully. Don't disrupt it, try to get into parts of it you aren't allowed to reach, or send it so many requests that it slows down for others.
 ## Content and rights
-Musicless changes only how YouTube videos sound on your device. Their rights stay with their owners, and Musicless claims no ownership of them. Musicless isn't affiliated with or endorsed by YouTube or Google.
+Musicless changes only how videos on YouTube, and on X and Facebook if you allow it there, sound on your device. Their rights stay with their owners, and Musicless claims no ownership of them. Musicless isn't affiliated with or endorsed by YouTube, Google, X or Facebook.
 ## Accuracy and availability
 Musicless is provided free and as is, without warranties of any kind. It may leave some music in or change how voices sound, and we don't guarantee that it will always work or be free of errors. If you find a mistake, please report it.
 ## Limitation of liability
@@ -86,7 +86,7 @@ For questions about these terms, email [easybooksdev@gmail.com](mailto:easybooks
 ## استخدام «بلا موسيقى»
 استخدم الإضافة استخدامًا مشروعًا ولائقًا، ولا تحاول تعطيلها، أو الوصول إلى أجزاء غير مسموح لك بها، أو إرسال طلبات كثيرة تُبطئها على المستخدمين الآخرين.
 ## المحتوى والحقوق
-لا تغيّر إضافة «بلا موسيقى» سوى طريقة سماعك لفيديوهات YouTube على جهازك. وتبقى الحقوق كلها لأصحابها، ولا تدّعي الإضافة ملكية شيء منها. وإضافة «بلا موسيقى» ليست تابعة لـ YouTube أو Google، ولا معتمدة منهما.
+لا تغيّر إضافة «بلا موسيقى» سوى طريقة سماعك على جهازك للفيديوهات في YouTube، وفي X وFacebook إذا سمحت لها بذلك. وتبقى الحقوق كلها لأصحابها، ولا تدّعي الإضافة ملكية شيء منها. وإضافة «بلا موسيقى» ليست تابعة لـ YouTube أو Google أو X أو Facebook، ولا معتمدة منها.
 ## الدقة والتوافر
 تُقدَّم الإضافة مجانًا و«كما هي»، دون ضمانات من أي نوع. وقد تبقى بعض الموسيقى أو تتغير الأصوات قليلًا، ولا نضمن أن تعمل دائمًا أو تخلو من الأعطال. وإن وجدت خطأ، فنرجو أن تبلغنا به.
 ## حدود المسؤولية

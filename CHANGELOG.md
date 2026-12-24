@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Musicless can now remove music on X and Facebook, including Reels. Your browser
+  asks once to allow both, when you turn Musicless on or from the toolbar popup.
+  Not in Safari yet, and Facebook not in Firefox for Android.
+
+### Fixed
+
+- Videos with HE-AAC sound (`mp4a.40.5`) no longer fail in Firefox.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

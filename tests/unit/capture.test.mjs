@@ -46,6 +46,7 @@ function sandbox({ streamLimit = 120_000, totalLimit = 400_000, maxEntries = 100
     URL: { createObjectURL: () => `blob:test/${++urls}` },
     postMessage: (message) => posted.push(message),
     addEventListener: (type, fn) => listeners.push(fn),
+    location: { hostname: "www.youtube.com" }, queueMicrotask,
     ...globals,
   };
   context.window = context;
@@ -535,6 +536,7 @@ test("iPhone Safari ManagedMediaSource and ManagedSourceBuffer are captured when
     ManagedMediaSource, Uint8Array, ArrayBuffer, Date, Map, Set, WeakMap, String, JSON,
     // ManagedSourceBuffer intentionally omitted from globals to exercise dynamic prototype hooking.
     URL: { createObjectURL: () => `blob:https://m.youtube.com/${++urls}` },
+    location: { hostname: "www.youtube.com" }, queueMicrotask,
     postMessage: (message) => posted.push(message),
     addEventListener: (type, fn) => listeners.push(fn),
   };
@@ -582,6 +584,7 @@ test("WebKit ManagedMediaSource / ManagedSourceBuffer subclasses are never doubl
     MediaSource, SourceBuffer, ManagedMediaSource, ManagedSourceBuffer,
     Uint8Array, ArrayBuffer, Date, Map, Set, WeakMap, String, JSON,
     URL: { createObjectURL: () => `blob:https://www.youtube.com/${++urls}` },
+    location: { hostname: "www.youtube.com" }, queueMicrotask,
     postMessage: (message) => posted.push(message),
     addEventListener: (type, fn) => listeners.push(fn),
   };
@@ -604,4 +607,52 @@ test("WebKit ManagedMediaSource / ManagedSourceBuffer subclasses are never doubl
   assert.equal(stream.buffers.length, 1, "one buffer registered, not two");
   assert.equal(replayed.entries.filter((e) => e.kind === "append").length, 2, "each append captured once");
   assert.equal(bytesOf(replayed.entries), INIT.length + CLUSTERS[0].length, "bytes not doubled");
+});
+
+// What a video on X or Facebook sends: how its sound buffers are announced.
+const streamsOf = async (env) => {
+  await new Promise((resolve) => setImmediate(resolve));
+  return env.posted.filter((message) => message.type === "stream");
+};
+
+test("a stream with only a picture is announced as silent, one with sound never", async () => {
+  const quiet = sandbox();
+  const mediaSource = new quiet.context.MediaSource();
+  quiet.context.URL.createObjectURL(mediaSource);
+  mediaSource.addSourceBuffer("video/mp4;codecs=avc1.640028");
+  assert.deepEqual((await streamsOf(quiet)).map(({ silent }) => silent), [false, true]);
+  mediaSource.addSourceBuffer("audio/mp4;codecs=mp4a.40.2"); // sound that comes late
+  assert.equal((await streamsOf(quiet)).at(-1).silent, false);
+  mediaSource.addSourceBuffer("video/mp4;codecs=avc1.640028");
+  assert.equal((await streamsOf(quiet)).at(-1).silent, false, "a second picture does not take the sound away");
+
+  const heard = sandbox();
+  const both = new heard.context.MediaSource();
+  heard.context.URL.createObjectURL(both);
+  both.addSourceBuffer("video/mp4;codecs=avc1.64001F");
+  both.addSourceBuffer("audio/mp4;codecs=mp4a.40.5");
+  assert.ok((await streamsOf(heard)).every(({ silent }) => !silent), "not said to be silent even for a moment");
+});
+
+test("a buffer that may hold sound this script does not know is not silent", async () => {
+  for (const mime of ["video/mp4", "audio/mp4; codecs=\"ec-3\"", "video/mp4; codecs=\"avc1.4d401e, ac-3\"", "video/webm; codecs=\"vp9,flac\""]) {
+    const env = sandbox();
+    const mediaSource = new env.context.MediaSource();
+    env.context.URL.createObjectURL(mediaSource);
+    mediaSource.addSourceBuffer("video/mp4;codecs=avc1.640028");
+    mediaSource.addSourceBuffer(mime);
+    assert.equal((await streamsOf(env)).at(-1).silent, false, mime);
+  }
+});
+
+test("only Facebook is told that a worker cannot hold its Media Source", () => {
+  class MediaSource {
+    static get canConstructInDedicatedWorker() { return true; }
+  }
+  const told = (hostname) => sandbox({ globals: { MediaSource: class extends MediaSource {}, location: { hostname } } }).context.MediaSource.canConstructInDedicatedWorker;
+  assert.equal(told("www.facebook.com"), false);
+  assert.equal(told("web.facebook.com"), false);
+  assert.equal(told("www.youtube.com"), true);
+  assert.equal(told("x.com"), true);
+  assert.equal(told("notfacebook.com"), true);
 });

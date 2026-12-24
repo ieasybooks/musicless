@@ -96,3 +96,19 @@ test("no message to the page stops a subscription", () => {
   capture.unsubscribe(5);
   assert.deepEqual(posted.map((message) => message.type), ["hello", "subscribe"]);
 });
+
+test("a stream is silent only while the page says exactly that, and until it closes", () => {
+  const { capture } = bus();
+  const say = (silent) => capture.receive({ type: "stream", streamId: 9, url: "blob:https://x.com/1", silent });
+  assert.equal(capture.isSilent(9), false);
+  say(true);
+  assert.equal(capture.isSilent(9), true);
+  for (const value of [false, "yes", undefined]) {
+    say(true);
+    say(value);
+    assert.equal(capture.isSilent(9), false);
+  }
+  say(true);
+  capture.receive({ type: "closed", streamId: 9 });
+  assert.equal(capture.isSilent(9), false);
+});

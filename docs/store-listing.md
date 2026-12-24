@@ -42,6 +42,7 @@ Turn it on and watch
 • Give it a few seconds at the start of each video. You’ll see Removing music while you wait. Jumping ahead may cause another short pause.
 • Select the crossed-out music note in the video to Restore original sound. Select it again to Remove music.
 • To choose videos yourself, open Musicless from your browser’s extensions menu and turn off Remove music by default. The default applies to every video you open, leaving the current video alone. The player button changes only that video.
+• When you turn Musicless on, your browser asks once to allow it on X and Facebook too. You can also allow them later from your browser’s extensions menu.
 
 Your usual controls still work: volume, mute, fullscreen and playback speed. You can jump to another part of the video, watch Shorts or live streams, and use supported YouTube videos on other websites. On Android, Musicless works in Firefox, Brave Nightly and Vivaldi.
 
@@ -53,7 +54,7 @@ What to expect
 • If a live stream keeps pausing, try watching a little behind the live broadcast.
 
 Your audio stays on your device
-Musicless uses the audio already loaded by YouTube to remove music during playback. It never uploads, shares or saves that audio. It does not offer recording, media downloads or audio export. No account is needed, and the developer receives no audio, browsing history or usage analytics. Your automatic-removal choice and whether you have turned Musicless on may sync between your devices through your browser's sync. YouTube still loads the video through its own service.
+Musicless uses the audio already loaded by the site to remove music during playback. It never uploads, shares or saves that audio. It does not offer recording, media downloads or audio export. No account is needed, and the developer receives no audio, browsing history or usage analytics. Your automatic-removal choice and whether you have turned Musicless on may sync between your devices through your browser's sync. The site still loads the video through its own service.
 
 Free and open source. Code and help: https://github.com/ieasybooks/musicless
 Privacy policy: https://musicless.ieasybooks.com/en/privacy
@@ -92,7 +93,7 @@ account settings, and only if ieasybooks's circumstances change.
 **Single purpose:**
 
 ```text
-Reduce background music during YouTube video playback while preserving voices, by separating the audio already loaded by the player locally in browser memory and playing the voices in sync with the original video.
+Reduce background music during video playback on YouTube, and on X and Facebook if the user allows them, while preserving voices, by separating the audio already loaded by the player locally in browser memory and playing the voices in sync with the original video.
 ```
 
 **`storage`:**
@@ -101,14 +102,21 @@ Reduce background music during YouTube video playback while preserving voices, b
 Stores the automatic music-removal preference and whether the user has acknowledged the first-run local-audio disclosure (Turn on Musicless) in chrome.storage.sync, so Musicless starts consistently and does not repeat the disclosure; both may sync between the user's own devices through Chrome Sync. Also stores a random token in chrome.storage.local that the extension's own hidden processing frame checks, so that web pages cannot connect to it. Opening setup from a video temporarily stores its tab, frame and document identifiers in chrome.storage.session for Back to the video; these are not synced and are cleared on return or when the browser session ends. No audio, video, browsing-history log, or analytics is stored in extension storage.
 ```
 
+**`scripting`:**
+
+```text
+Registers the extension's own packaged content scripts (chrome.scripting.registerContentScripts) on X and Facebook, only after the user accepts the browser's permission prompt for them. The files are the same ones declared for YouTube in the manifest. No other code is injected, and taking the permission back in the browser's settings removes the registration.
+```
+
 Re-read this against the keys the extension actually writes. If the
 acknowledgement is not synced, say where it is stored.
 
-**Host access**, if the dashboard has one box. The three origins come from
-`content_scripts.matches`. There is no `host_permissions` array.
+**Host access**, if the dashboard has one box. The three YouTube origins come
+from `content_scripts.matches`, the others from `optional_host_permissions`.
+There is no `host_permissions` array.
 
 ```text
-Static content scripts run only on https://www.youtube.com/*, https://m.youtube.com/*, and https://www.youtube-nocookie.com/*. They access the encoded audio that the page's existing player supplies to MediaSource/SourceBuffer, pass it to packaged extension workers for local separation, silence the original track while enabled, play the separated voices in sync, and display the Musicless control and recovery messages. document_start is needed to observe audio supplied when the player starts. Matching frames are included for embedded players. No access to unrelated sites or the embedding parent page is requested. No video/audio download, upload, or export is provided.
+Static content scripts run only on https://www.youtube.com/*, https://m.youtube.com/*, and https://www.youtube-nocookie.com/*. They access the encoded audio that the page's existing player supplies to MediaSource/SourceBuffer, pass it to packaged extension workers for local separation, silence the original track while enabled, play the separated voices in sync, and display the Musicless control and recovery messages. document_start is needed to observe audio supplied when the player starts. Matching frames are included for embedded players. x.com and facebook.com are optional host permissions: they are requested together, only when the user chooses Turn on Musicless, turns on automatic removal, or chooses Allow on X and Facebook in the toolbar popup. If the user accepts, the same scripts do the same work there. No access to unrelated sites or the embedding parent page is requested. No video/audio download, upload, or export is provided.
 ```
 
 If the dashboard has one box per host:
@@ -118,8 +126,10 @@ If the dashboard has one box per host:
 | `https://www.youtube.com/*` | Access the standard website's player audio already loaded into MediaSource, separate it locally, synchronize voice playback, and show the on/off and recovery controls. |
 | `https://m.youtube.com/*` | Provide local audio processing and player controls on the mobile YouTube website in supported browsers. |
 | `https://www.youtube-nocookie.com/*` | Provide the same local playback separation and controls inside privacy-enhanced embedded players whose frame origin is www.youtube-nocookie.com. |
+| `https://x.com/*` (optional) | Requested together with Facebook, only when the user turns Musicless on or allows both sites in the popup. Provide the same local audio processing and controls for videos on X. |
+| `https://www.facebook.com/*`, `https://web.facebook.com/*`, `https://m.facebook.com/*` (optional) | Requested together with X, only when the user turns Musicless on or allows both sites in the popup. Provide the same local audio processing and controls for videos and Reels on Facebook. |
 
-There is no `tabs`, `activeTab`, `scripting`, `downloads`, `tabCapture`,
+There is no `tabs`, `activeTab`, `downloads`, `tabCapture`,
 `offscreen`, `webRequest`, microphone, or history permission. Do not add one
 to match a guessed form.
 
@@ -169,13 +179,14 @@ Purpose: local background-music reduction during playback, keeping speech and si
 3. Musicless's button sits in the player's control bar, left of captions: a struck-through music note while separation is on. Listen for reduced instruments with retained speech and singing. Some music leakage is expected and is disclosed. Click the button (tooltip: Restore original sound) to hear the original, then click it again (tooltip: Remove music) to turn removal back on.
 4. Try volume, mute, a seek, and a speed change. Check an embedded player as well (the button sits in its top row of buttons) and a Short (the button sits with the Short's own buttons at its top). In the toolbar popup, turn automatic removal off, open another supported video, and click the button on its player.
 5. If processing fails or the content is copy-protected, the video remains paused and the original track stays silent, and a dialog ("Couldn’t remove the music") offers Try again or Play original sound. Some failures show Reload page instead of Try again; copy-protected videos offer only Play original sound. This is deliberate fail-closed behavior. DRM is not bypassed. A live stream at the live edge can pause repeatedly; test slightly behind the edge.
-6. Choose an Arabic browser UI locale and verify the localized controls, first-run page, and right-to-left layout. English and Arabic have identical features and privacy behavior.
+6. Optional: accept the browser's prompt for X and Facebook that Turn on Musicless brings up, or choose Allow on X and Facebook in the toolbar popup. Open a public video post on one of them, unmute it, and move the pointer over it: Musicless's button is in the video's top corner. The permission can be taken back in the browser's extension settings.
+7. Choose an Arabic browser UI locale and verify the localized controls, first-run page, and right-to-left layout. English and Arabic have identical features and privacy behavior.
 
-Media handling: Musicless does not issue requests to fetch media from YouTube or a third-party service. The normal website player makes its own streaming requests. The extension copies audio bytes that the player supplies to MediaSource/SourceBuffer, uses them temporarily in RAM for separation, and replaces the sound heard during the same player session with the separated voices. It does not save, download, export, redistribute, or provide later offline access to that media. Ads continue through the site's player; Musicless is not an ad blocker.
+Media handling: Musicless does not issue requests to fetch media from YouTube, X, Facebook or a third-party service. The normal website player makes its own streaming requests. The extension copies audio bytes that the player supplies to MediaSource/SourceBuffer, uses them temporarily in RAM for separation, and replaces the sound heard during the same player session with the separated voices. It does not save, download, export, redistribute, or provide later offline access to that media. Ads continue through the site's player; Musicless is not an ad blocker.
 
 Runtime: the package includes ONNX Runtime Web 1.30.0, its approximately 14 MB WASM binary, and an approximately 37.5 MiB ONNX model. All inference runs locally on one CPU thread. The extension-origin frame and workers need the documented wasm-unsafe-eval CSP to instantiate the packaged WASM. No remote executable code is loaded. The source, pinned setup, and third-party license notices explain the included vendor files.
 
-web_accessible_resources exposes separator.html only to the same three supported website origins. The content script is bundled and loaded directly by Chrome. The model and runtime are loaded from the extension origin, not from a CDN.
+web_accessible_resources exposes separator.html only to the supported website origins (YouTube, and the optional X and Facebook). The content script is bundled and loaded directly by Chrome. The model and runtime are loaded from the extension origin, not from a CDN.
 ```
 
 Add a stable public video URL you have permission to use, and one alternate,

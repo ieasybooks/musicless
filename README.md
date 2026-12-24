@@ -9,7 +9,7 @@
 
 Musicless is a free browser extension that removes most of the background
 music from YouTube videos while keeping speech and singing. Turn it on once,
-then watch as usual.
+then watch as usual. It can also work on X and Facebook, if you allow it there.
 
 It’s for anyone who wants to watch with less music, whether for religious
 reasons or personal preference. Some music can remain, especially quiet
@@ -90,6 +90,12 @@ removes it when it closes.
   Then select the music note on any video where you want to remove the music.
   Changing the default affects videos you open afterward. The player button
   changes only the current video.
+- **Use it on X and Facebook.** When you turn Musicless on, your browser asks once to allow
+  it on both. If you said no, or had Musicless before it worked there, open it from your
+  browser’s extensions menu and choose **Allow on X and Facebook**, then reload their open pages.
+  To take that back, use the extension’s site access in your browser’s settings. The music note is
+  in the top corner of the video, and shows when you move the pointer over it. Videos without sound have no note.
+  This isn’t available in Safari yet, and Facebook doesn’t work in Firefox on Android.
 - **If a play button appears in the middle**, press it to start the sound.
 - **If music removal fails**, the video pauses and stays silent. Choose
   **Try again** or **Reload page** when offered, or choose **Play original sound**
@@ -119,8 +125,8 @@ Help in Arabic: [استخدام «بلا موسيقى»](docs/help.ar.md).
 
 ## Privacy
 
-Musicless processes the audio already loaded by the YouTube player on your
-device. Audio is used only to remove background music during playback. It
+Musicless processes the audio already loaded by the video player on your
+device. It works on YouTube, and on X or Facebook only after you allow it there. Audio is used only to remove background music during playback. It
 is not uploaded, shared, or saved as an audio file. The developer receives no
 audio, browsing history, identifiers, or usage analytics. There is no account.
 
@@ -128,7 +134,7 @@ The automatic-removal setting, and whether you have chosen **Turn on Musicless**
 stored in your browser's extension storage and may sync between your devices
 through your browser's sync. See the [privacy policy](https://musicless.ieasybooks.com/en/privacy).
 
-YouTube still loads the video through its own service.
+The site still loads the video through its own service.
 
 ## Development
 

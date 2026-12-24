@@ -240,6 +240,13 @@ function descriptorLength(bytes, pos) {
   }
 }
 
+// The rate an AudioSpecificConfig itself states, before any doubling by SBR
+// (HE-AAC, as Facebook sends it). The sample entry gives the doubled one, with
+// which Firefox's decoder fails; with this one Chrome still gives full-rate audio
+// and Firefox the lower half of the band. Null for a rate not in the table.
+const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+const coreRate = (asc) => AAC_RATES[((asc[0] & 7) << 1) | (asc[1] >> 7)] ?? null;
+
 // AudioSpecificConfig from an esds box: ES_Descriptor > DecoderConfig > DecSpecificInfo.
 function audioSpecificConfig(bytes, esds) {
   let pos = esds.body + 4;
@@ -348,13 +355,14 @@ class Mp4Demuxer {
       // Live streams repeat the init segment with every fragment: keep one config while it is unchanged.
       const config = {
         codec: `mp4a.40.${objectType}`,
-        sampleRate: rate || timescale,
+        sampleRate: coreRate(asc) ?? (rate || timescale),
         numberOfChannels: channels || 2,
         description: asc,
       };
       if (configKey(config) !== configKey(this.config)) {
         // The Web Audio fallback reuses the source's AAC sample description.
         config.sampleEntry = bytes.slice(entry.start, entry.end);
+        config.doubled = rate >= 2 * config.sampleRate; // by SBR
         this.config = config;
       }
       return;

@@ -54,6 +54,7 @@ export function cleanEntry(entry) {
 export class CaptureBus {
   constructor() {
     this.urls = new Map(); // object URL -> stream id
+    this.silent = new Set(); // ids of streams without a sound track
     this.subscribers = new Map(); // stream id -> session
     this.watchers = new Set(); // sessions told about new and closed streams
     window.addEventListener("message", (event) => {
@@ -79,6 +80,10 @@ export class CaptureBus {
 
   streamFor(url) {
     return this.urls.get(url) ?? null;
+  }
+
+  isSilent(streamId) {
+    return this.silent.has(streamId);
   }
 
   watch(session) {
@@ -112,10 +117,13 @@ export class CaptureBus {
           this.urls.set(data.url, data.streamId);
           if (this.urls.size > MAX_URLS) this.urls.delete(this.urls.keys().next().value);
         }
+        if (data.silent !== true) this.silent.delete(data.streamId);
+        else if (this.silent.size < MAX_URLS || this.silent.has(data.streamId)) this.silent.add(data.streamId);
         for (const session of this.watchers) session.checkSource();
         break;
       case "closed":
         for (const [url, streamId] of this.urls) if (streamId === data.streamId) this.urls.delete(url);
+        this.silent.delete(data.streamId);
         this.subscribers.get(data.streamId)?.onCaptureClosed(data.streamId);
         this.subscribers.delete(data.streamId);
         break;

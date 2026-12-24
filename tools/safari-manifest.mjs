@@ -15,6 +15,12 @@ export function safariManifest(chrome) {
   const safari = {};
   for (const [key, value] of Object.entries(chrome)) {
     if (key === "minimum_chrome_version") continue;
+    // X and Facebook are not offered in Safari yet: untested there.
+    if (key === "optional_host_permissions") continue;
+    if (key === "permissions") {
+      safari[key] = value.filter((permission) => permission !== "scripting");
+      continue;
+    }
     if (key === "background") {
       safari[key] = { scripts: [value.service_worker], persistent: false };
     } else if (key === "content_scripts") {

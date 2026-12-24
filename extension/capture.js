@@ -27,6 +27,8 @@
 
   const NS = "musicless";
   const AUDIO_CODECS = /mp4a|opus/i;
+  // A buffer that names only picture codecs has no sound in it.
+  const VIDEO_ONLY = /^video\/[^;]+;\s*codecs="?\s*(?:avc[13]|hvc1|hev1|vp0?[89]|av01)[^,"]*"?\s*$/i;
   const MOBILE_SAFARI = typeof MediaSource === "undefined" && typeof ManagedMediaSource !== "undefined";
   const STREAM_LIMIT = MOBILE_SAFARI ? 6 * 2 ** 20 : 16 * 2 ** 20; // ~5 min on iPhone, ~14 min elsewhere
   const TOTAL_LIMIT = MOBILE_SAFARI ? 12 * 2 ** 20 : 48 * 2 ** 20; // across all streams on the page
@@ -37,7 +39,7 @@
   const streamIds = new WeakMap(); // MediaSource -> stream id
   const urls = new WeakMap(); // MediaSource -> its latest object URL
   const buffers = new WeakMap(); // SourceBuffer -> { streamId, bufferId }
-  const streams = new Map(); // stream id -> { url, buffers, headers, log, bytes, subscribed, missed }
+  const streams = new Map(); // stream id -> { url, buffers, headers, log, bytes, subscribed, missed, silent }
   let nextId = 1;
   let consented = null; // unknown until the content script says
 
@@ -136,7 +138,7 @@
 
   function describe(id) {
     const stream = streams.get(id);
-    return { type: "stream", streamId: id, url: stream.url, buffers: [...stream.buffers.values()] };
+    return { type: "stream", streamId: id, url: stream.url, buffers: [...stream.buffers.values()], silent: stream.silent === true };
   }
 
   // Drop the oldest appended audio until the stream fits in `limit`. Structural
@@ -363,6 +365,13 @@
     });
   }
 
+  // Facebook runs its Media Source in a worker where the browser can, out of
+  // this script's reach. Told that it cannot (as in Firefox and Safari), it
+  // uses the page's own Media Source.
+  if (/(^|\.)facebook\.com$/.test(location.hostname) && typeof MediaSource !== "undefined" && MediaSource.canConstructInDedicatedWorker) {
+    safely(() => Object.defineProperty(MediaSource, "canConstructInDedicatedWorker", { configurable: true, enumerable: true, get: () => false }));
+  }
+
   const nativeCreateObjectURL = URL.createObjectURL;
   URL.createObjectURL = function (object) {
     const url = nativeCreateObjectURL.apply(this, arguments);
@@ -387,8 +396,18 @@
       const sourceBuffer = nativeAdd.apply(this, arguments);
       safely(() => {
         hookSourceBufferProto(Object.getPrototypeOf(sourceBuffer));
-        if (!AUDIO_CODECS.test(String(mime))) return;
+        if (!AUDIO_CODECS.test(String(mime))) {
+          // A video without a sound track (X has many) has nothing to remove.
+          // Any buffer that may hold sound, now or later, ends that.
+          const id = streamFor(this);
+          const stream = streams.get(id);
+          stream.silent = stream.silent !== false && VIDEO_ONLY.test(String(mime));
+          // Its sound buffer usually comes in the same task: say so only after it.
+          queueMicrotask(() => { if (streams.has(id)) post(describe(id)); });
+          return;
+        }
         const streamId = streamFor(this);
+        streams.get(streamId).silent = false;
         const bufferId = nextId++;
         buffers.set(sourceBuffer, { streamId, bufferId });
         streams.get(streamId).buffers.set(bufferId, { bufferId, mime: String(mime) });

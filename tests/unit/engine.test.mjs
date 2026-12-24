@@ -129,7 +129,7 @@ function backgroundSandbox(stored = {}) {
   const later = () => new Promise((resolve) => setTimeout(resolve, 5));
   load("background.js", {
     chrome: {
-      runtime: { onInstalled: { addListener() {} }, onMessage: { addListener: (fn) => { listener = fn; } }, OnInstalledReason: {} },
+      runtime: { getManifest: () => ({}), onInstalled: { addListener() {} }, onMessage: { addListener: (fn) => { listener = fn; } }, OnInstalledReason: {} },
       storage: { local: {
         get: async (key) => {
           const value = storage[key]; // read now, answered later
@@ -380,6 +380,7 @@ test("background.js seeds engineToken and opens welcome on install even when chr
     chrome: {
       runtime: {
         getURL: (file) => `safari-web-extension://id/${file}`,
+        getManifest: () => ({}),
         onInstalled: { addListener: (fn) => { onInstalled = fn; } },
         onMessage: { addListener() {} },
       },

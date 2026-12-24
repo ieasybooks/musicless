@@ -13,6 +13,7 @@
 
 import { setLanguage, t } from "./i18n.js";
 import { CUT, CUT_WIDTH, DOT, NOTE, STRIKE, STRIKE_WIDTH } from "./player-glyph.js";
+import { clearance, ON_SOCIAL_SITE } from "./sites.js";
 
 // Everything below is resolved while the extension is certainly alive (see
 // i18n.js): the "updated" failure shows after it is gone.
@@ -28,6 +29,7 @@ const TEXT = {
 // status -> [data-state, the tooltip (what a click does, as YouTube's own
 // "Mute" and "Unmute" say), what the live region says]
 const STATES = {
+  none: ["none", "", ""], // nothing to remove: no button
   setup: ["setup", t("control_setup"), ""],
   off: ["idle", TEXT.remove, ""],
   starting: ["working", TEXT.restore, TEXT.working],
@@ -37,6 +39,9 @@ const STATES = {
   failed: ["error", TEXT.remove, ""],
 };
 const WAITS = new Set(["starting", "buffering"]);
+// On X and Facebook the button hides with the player's own controls: this long
+// after the pointer last moved over the video (YouTube's says so with a class).
+const AWAKE_MS = 3000;
 // A hold shorter than this shows nothing (a short one after a stall would only flicker).
 const NOTICE_DELAY_MS = 400;
 // The words come with the spinner while a video starts, when nobody knows yet
@@ -112,6 +117,7 @@ function attr(element, name, value) {
 // Wait for a watch page or Short to build its controls. A missing row on
 // these pages is temporary, including when YouTube rebuilds it mid-video.
 function placement(host) {
+  if (ON_SOCIAL_SITE) return { row: host, before: null, place: "corner" };
   const reel = host.closest("ytd-reel-video-renderer, ytd-reel-video-renderer-cow, shorts-video");
   if (reel) {
     // Mobile Shorts put their actions in a rail beside the video; desktop Shorts
@@ -223,7 +229,45 @@ export class Button {
     this.notice = this.buildNotice();
     this.recovery = this.buildRecovery();
     this.onReposition = () => this.positionPanel();
+    this.onPointer = (event) => {
+      if (event.type !== "pointerleave") this.wake(AWAKE_MS);
+      else if (event.target === this.watched) this.wake(0); // not one of its descendants
+    };
     this.render();
+  }
+
+  // ---- hiding with the player's controls ----------------------------------------
+
+  // Follow the pointer over a player that does not say when its controls show.
+  watchPointer(host) {
+    if (this.watched === host) return;
+    for (const type of ["pointermove", "pointerdown", "pointerleave"]) {
+      this.watched?.removeEventListener(type, this.onPointer, true);
+      host?.addEventListener(type, this.onPointer, { capture: true, passive: true });
+    }
+    this.watched = host;
+    clearTimeout(this.sleepTimer);
+    if (host) this.el.dataset.awake = "false";
+    else delete this.el.dataset.awake;
+  }
+
+  wake(ms) {
+    clearTimeout(this.sleepTimer);
+    const awake = String(ms > 0);
+    if (this.el.dataset.awake !== awake) {
+      this.el.dataset.awake = awake;
+      if (ms) this.clearControls(); // the site may have drawn its own by now
+    }
+    if (ms) this.sleepTimer = setTimeout(() => this.wake(0), ms);
+    else this.hideTip();
+  }
+
+  // Below the site's own buttons, where it has some in the same corner.
+  clearControls() {
+    if (!this.watched || !this.el.isConnected) return;
+    this.el.style.top = "";
+    const down = clearance(this.watched, this.el.getBoundingClientRect(), this.el);
+    if (down) this.el.style.top = `${Math.round(this.el.offsetTop + down)}px`;
   }
 
   render() {
@@ -235,6 +279,7 @@ export class Button {
     if (this.el.dataset.musiclessStatus !== status) this.el.dataset.musiclessStatus = status;
     // A toggle while it is one (named for what it does, pressed while it does
     // it); setup and a failure open something instead.
+    if (status === "none") this.hideTip();
     const toggle = status !== "setup" && status !== "failed";
     attr(this.el, "aria-pressed", toggle ? String(session.on) : null);
     attr(this.el, "aria-label", toggle ? TEXT.remove : tip);
@@ -437,7 +482,7 @@ export class Button {
     this.recovery.hidden = false;
     document.addEventListener("keydown", this.onKeys, true);
     this.positionPanel();
-    if (focus && !typing()) (this.retryBtn.hidden ? this.recovery : this.retryBtn).focus();
+    if (focus && !typing()) (this.retryBtn.hidden ? this.recovery : this.retryBtn).focus({ preventScroll: ON_SOCIAL_SITE });
   }
 
   closeRecovery() {
@@ -471,7 +516,7 @@ export class Button {
     if (player) {
       if (this.recovery.parentElement !== player) {
         player.append(this.scrim, this.recovery);
-        focused?.focus(); // moving it blurs whatever is focused inside
+        focused?.focus({ preventScroll: ON_SOCIAL_SITE }); // moving it blurs whatever is focused inside
       }
       this.recovery.classList.remove("musicless-dialog--floating");
       this.scrim.classList.remove("musicless-scrim--floating");
@@ -484,13 +529,13 @@ export class Button {
     if (mobile) {
       if (this.scrim.parentElement !== layer || this.recovery.parentElement !== layer) {
         layer.append(this.scrim, this.recovery);
-        focused?.focus();
+        focused?.focus({ preventScroll: ON_SOCIAL_SITE });
       }
     } else {
       this.scrim.remove();
       if (this.recovery.parentElement !== layer) {
         layer.appendChild(this.recovery);
-        focused?.focus();
+        focused?.focus({ preventScroll: ON_SOCIAL_SITE });
       }
     }
     this.scrim.classList.toggle("musicless-scrim--floating", mobile);
@@ -540,6 +585,7 @@ export class Button {
   position(host) {
     if (this.retired) return;
     this.host = host;
+    this.watchPointer(ON_SOCIAL_SITE ? host : null);
     if (this.marked) this.markHost(host, this.marked[1]);
     const target = placement(host);
     if (target) {
@@ -556,6 +602,7 @@ export class Button {
       this.el.style.left = left ? "8px" : "";
       this.el.style.right = corner && !left ? "8px" : "";
       this.el.style.display = "";
+      this.clearControls();
     } else {
       this.el.remove();
       this.hideTip();
@@ -593,6 +640,7 @@ export class Button {
 
   leavePlayer() {
     this.host = null;
+    this.watchPointer(null);
     this.el.style.display = "none";
     this.notice.hidden = true;
     this.markHost(null);
@@ -604,6 +652,7 @@ export class Button {
     this.retired = true;
     this.closeRecovery();
     this.markHost(null);
+    this.watchPointer(null);
     this.video.removeEventListener("play", this.onPlay);
     for (const part of [this.el, this.live, this.notice, this.tip]) part.remove();
   }
