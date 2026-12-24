@@ -38,7 +38,7 @@ The video on the website plays in YouTube's player when you choose to play it. Y
 ## Advertising and analytics
 Musicless has no ads and doesn't track you across apps or websites. Neither the extension nor the website uses analytics. We don't sell any data or use it for advertising. Musicless's use of information follows the Chrome Web Store User Data Policy, including its Limited Use requirements.
 ## Permissions
-Musicless doesn't ask for access to your location, camera, microphone or contacts. It works only on YouTube pages and on YouTube players embedded in other websites.
+Musicless doesn't ask for access to your location, camera, microphone or contacts. It works only on YouTube pages and on YouTube players embedded in other websites. It works on X and Facebook only if you allow it there, and you can take that back at any time.
 ## Contact and privacy requests
 If you write to us, we receive what you send, such as your name, email address and message, and use it only to reply to you. To ask about privacy, or to have your messages deleted, email [easybooksdev@gmail.com](mailto:easybooksdev@gmail.com).
 ## Changes to this policy
@@ -58,7 +58,7 @@ We publish the current version of this policy, and the date it was last updated,
 ## الإعلانات والإحصاءات
 لا تعرض الإضافة إعلانات، ولا تتتبّعك في التطبيقات أو المواقع الأخرى. ولا تستخدم هي ولا موقعها أي أدوات لجمع الإحصاءات. ولا نبيع أي بيانات، ولا نستخدمها لأغراض إعلانية. ويلتزم استخدام «بلا موسيقى» للمعلومات بسياسة بيانات المستخدمين في سوق Chrome الإلكتروني، بما في ذلك متطلبات «الاستخدام المحدود».
 ## الأذونات
-لا تطلب الإضافة إذن الوصول إلى موقعك الجغرافي أو الكاميرا أو الميكروفون أو جهات الاتصال. ولا تعمل إلا في صفحات YouTube، وفي مشغّلات YouTube المضمّنة في المواقع الأخرى.
+لا تطلب الإضافة إذن الوصول إلى موقعك الجغرافي أو الكاميرا أو الميكروفون أو جهات الاتصال. ولا تعمل إلا في صفحات YouTube، وفي مشغّلات YouTube المضمّنة في المواقع الأخرى. ولا تعمل في X وFacebook إلا إذا سمحت لها بذلك، ويمكنك سحب الإذن متى شئت.
 ## التواصل وطلبات الخصوصية
 إذا راسلتنا، نتلقى ما ترسله إلينا، كاسمك وبريدك الإلكتروني ونص رسالتك، ولا نستخدمه إلا للرد عليك. ولأي سؤال عن الخصوصية، أو لطلب حذف رسائلك، راسلنا على [easybooksdev@gmail.com](mailto:easybooksdev@gmail.com).
 ## تحديثات هذه السياسة

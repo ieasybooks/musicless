@@ -194,6 +194,20 @@ Short's own buttons, and in an embedded player it joins the top row of
 buttons. Run it after YouTube changes its player. (The local test page has no
 YouTube controls, so `local.mjs` covers the corner button instead.)
 
+## X and Facebook
+
+There is no automatic check: both sites need an account for most pages. After
+changing `sites.js`, the popup's switches, `capture.js` or how a held video gets
+its audio, load the extension in a browser that is signed in and check:
+
+- The popup asks the browser for the site, and turning the switch off gives it back.
+- X: a video post, the timeline, fullscreen, a seek, a GIF (no button, plays on),
+  and a video without sound (no button, plays on when unmuted).
+- Facebook: a watch page, fullscreen, a seek, and several Reels in a row with the
+  sound on. Each one starts within a few seconds of loading its first 4 s.
+- The button is clickable, clear of the site's own buttons, and hides when the
+  pointer rests.
+
 ## Android playback
 
 On a phone, open a YouTube video with sound on and test music removal at

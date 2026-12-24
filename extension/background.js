@@ -21,6 +21,39 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === "install") openWelcome();
 });
 
+// The sites the user may add in the popup (the manifest's optional ones; Safari's
+// has none). Their content scripts are the manifest's own, registered for the
+// ones allowed now. Chrome forgets registered scripts when the extension is
+// updated, and the user can take a site back in the browser's settings, so this
+// runs at both.
+const { optional_host_permissions: SITES = [], content_scripts: SCRIPTS } = chrome.runtime.getManifest();
+let syncing = Promise.resolve();
+async function registerSites() {
+  const allowed = await Promise.all(SITES.map((site) => chrome.permissions.contains({ origins: [site] })));
+  const matches = SITES.filter((_, at) => allowed[at]);
+  const registered = (await chrome.scripting.getRegisteredContentScripts()).map(({ id }) => id);
+  if (!matches.length) {
+    if (registered.length) await chrome.scripting.unregisterContentScripts();
+    return;
+  }
+  const scripts = SCRIPTS.map(({ js, css = [], run_at, all_frames, world = "ISOLATED" }, at) => ({
+    id: `site-${at}`, matches, js, css, world, runAt: run_at, allFrames: all_frames, persistAcrossSessions: true,
+  }));
+  // Updated in place, so a page that loads meanwhile still gets them.
+  const known = scripts.filter(({ id }) => registered.includes(id));
+  const added = scripts.filter(({ id }) => !registered.includes(id));
+  if (known.length) await chrome.scripting.updateContentScripts(known);
+  if (added.length) await chrome.scripting.registerContentScripts(added);
+}
+function syncSites() {
+  syncing = syncing.then(registerSites).catch((error) => console.error("[musicless] could not update the sites", error));
+}
+if (SITES.length) {
+  for (const event of [chrome.runtime.onInstalled, chrome.runtime.onStartup, chrome.permissions.onAdded, chrome.permissions.onRemoved]) {
+    event.addListener(syncSites);
+  }
+}
+
 // The hidden frame's secret (see engine.js), made here and nowhere else.
 // Requests are answered one at a time, so tabs that start together all get
 // the one that is stored; a stored one is never replaced.

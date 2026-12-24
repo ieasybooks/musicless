@@ -44,3 +44,28 @@ $("autoStart").addEventListener("change", () => {
   hint();
   chrome.storage.sync.set({ autoStart: $("autoStart").checked });
 });
+
+// X and Facebook: the switch is the browser's own permission for the site, so
+// it also follows a change made in the browser's settings. background.js adds
+// or removes the content scripts (the popup may close under the browser's
+// question). Safari's manifest has no such sites.
+const optional = chrome.runtime.getManifest().optional_host_permissions ?? [];
+const sites = [...document.querySelectorAll("[data-site]")].map((box) => ({
+  box, origins: optional.filter((origin) => `.${new URL(origin.replace("*", "")).hostname}`.endsWith(`.${box.dataset.site}`)),
+}));
+async function renderSites() {
+  for (const { box, origins } of sites) box.checked = await chrome.permissions.contains({ origins });
+}
+if (optional.length) {
+  $("sites").hidden = false;
+  renderSites();
+  chrome.permissions.onAdded.addListener(renderSites);
+  chrome.permissions.onRemoved.addListener(renderSites);
+  for (const { box, origins } of sites) {
+    // The question needs the click itself: nothing may be awaited before it.
+    box.addEventListener("change", () => {
+      const asked = box.checked ? chrome.permissions.request({ origins }) : chrome.permissions.remove({ origins });
+      asked.catch(() => {}).then(renderSites);
+    });
+  }
+}

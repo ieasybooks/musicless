@@ -238,6 +238,11 @@ h1:focus-visible {
   /* System colors remove the fill; keep primary actions visibly button-shaped. */
   button.primary, a.button { border: 1px solid currentColor; }
 }
+/* The sites besides YouTube: a switch each, under one heading. */
+.popup #sites { padding-top: 12px; border-top: 1px solid var(--divider); }
+.popup h2 { margin: 0; padding: 0 var(--gutter) 4px; color: var(--muted); font-size: 13px; line-height: 20px; font-weight: 500; }
+.popup #sites .setting { min-height: 40px; padding-block: 8px; }
+.popup #sites .hint { padding-top: 4px; }
 /* Help: a second row under a hairline, its sign where the switch is. */
 .popup .row {
   display: flex;

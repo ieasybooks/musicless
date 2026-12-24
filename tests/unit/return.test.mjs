@@ -52,7 +52,7 @@ test("setup remembers the requesting frame and document as well as its tab", asy
   load("background.js", {
     chrome: {
       runtime: {
-        getURL: (file) => `chrome-extension://test/${file}`,
+        getURL: (file) => `chrome-extension://test/${file}`, getManifest: () => ({}),
         onInstalled: { addListener() {} }, onMessage: { addListener: (fn) => { receive = fn; } },
       },
       storage: { session: { set: async (value) => { stored = plain(value); } } },

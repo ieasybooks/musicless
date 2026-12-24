@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Musicless can now remove music on X and Facebook, including Reels. Both are off
+  until you turn them on in the toolbar popup, where the browser asks you to allow
+  the site. Not in Safari yet.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

@@ -29,6 +29,19 @@
         <input type="checkbox" id="autoStart" class="switch" role="switch" />
       </label>
       <p class="hint" id="oneVideo"></p>
+      <!-- The sites besides YouTube: the browser asks when one is turned on. -->
+      <div id="sites" hidden>
+        <h2 id="sitesHeading" data-i18n="popup_sites_heading"></h2>
+        <label class="setting">
+          <span data-i18n="site_x"></span>
+          <input type="checkbox" class="switch" role="switch" data-site="x.com" aria-describedby="sitesHint" />
+        </label>
+        <label class="setting">
+          <span data-i18n="site_facebook"></span>
+          <input type="checkbox" class="switch" role="switch" data-site="facebook.com" aria-describedby="sitesHint" />
+        </label>
+        <p class="hint" id="sitesHint" data-i18n="popup_sites_hint"></p>
+      </div>
       <p class="hint" id="done" role="status" data-i18n="done_text" hidden></p>
     </section>
 

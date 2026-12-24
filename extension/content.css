@@ -99,6 +99,17 @@ iframe.musicless-engine {
   pointer-events: none;
 }
 
+/* X and Facebook: hidden with the player's controls (button.js), while the
+   player plays with nothing to say. A touch screen has no pointer to wait for. */
+@media (hover: hover) {
+  .musicless-btn[data-awake="false"]:is([data-state="active"], [data-state="idle"]):not(:focus-visible) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+/* No sound to remove music from (a GIF, a video without sound, a call). */
+.musicless-btn[data-state="none"] { display: none !important; }
+
 /* A white ring, as YouTube draws over the picture. */
 .musicless-btn[data-place="corner"]:focus-visible,
 .musicless-btn[data-place="top"]:focus-visible,

@@ -30,7 +30,7 @@ class Video extends EventTarget {
   }
 }
 
-function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, document = { hidden: false } } = {}) {
+function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, social = false, document = { hidden: false }, globals: extra = {} } = {}) {
   let now = 1000;
   const param = () => ({ value: 1, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} });
   const started = [];
@@ -84,6 +84,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
   const env = {
     ...grid, PlaybackIntent,
     IN_SAFARI: safari,
+    ON_SOCIAL_SITE: social,
     isMuted: (v) => (safari && v.dataset.musiclessUserMuted !== undefined ? v.dataset.musiclessUserMuted === "1" : v.muted),
     setOriginalAudible,
     originalGain: (g) => g?.original.gain.value ?? null,
@@ -116,6 +117,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
     t: (key) => key, // i18n.js: failure messages by key
     StretchedPlayback,
     document,
+    ...extra,
   };
   const { settings: preferences, ...globals } = env;
   Object.assign(globals, load("failures.js", { t: env.t }), load("navigation.js", env));
@@ -125,7 +127,9 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
     subscribed: new Map(),
     watch() {},
     unwatch() {},
+    silent: new Set(),
     streamFor(url) { return this.urls.get(url) ?? null; },
+    isSilent(streamId) { return this.silent.has(streamId); },
     subscribe(streamId, session) { this.subscribed.set(streamId, session); },
     unsubscribe(streamId) { this.subscribed.delete(streamId); },
   };
@@ -759,5 +763,92 @@ test("in Safari, a hidden audio-interrupted tab detaches without calling play() 
     await flush();
     assert.equal(session.intent.held, false, `resumed playback once chunks confirmed (viaWake=${viaWake})`);
     assert.equal(session.status, "on");
+  }
+});
+
+test("a video without a sound track plays on, with nothing to remove", () => {
+  const { session, video, capture } = sessionSandbox();
+  assert.equal(session.attached, true);
+  assert.equal(session.intent.held, true, "held for its first audio");
+  capture.silent.add(1);
+  session.checkSource(); // the bus announces it
+  assert.equal(session.status, "none");
+  assert.equal(session.attached, false);
+  assert.equal(session.intent.held, false);
+  assert.equal(video.paused, false);
+  capture.silent.delete(1); // its sound came after all
+  session.checkSource();
+  assert.equal(session.attached, true);
+  assert.equal(session.intent.held, true);
+});
+
+test("a muted plain file (a GIF on X) plays; once it can be heard it fails closed", () => {
+  const { session, video, env } = sessionSandbox({ video: { currentSrc: "https://video.twimg.com/tweet_video/a.mp4", muted: true } });
+  assert.equal(session.failure, null);
+  assert.equal(session.status, "none");
+  assert.equal(video.paused, false);
+  video.muted = false;
+  video.dispatchEvent(new Event("volumechange"));
+  assert.equal(session.failure?.reason, "source");
+  assert.equal(video.paused, true);
+  assert.equal(env.routed, undefined, "a cross-origin file is never routed");
+});
+
+test("a call or a camera preview is left alone, muted or not", () => {
+  class MediaStream {}
+  for (const muted of [true, false]) {
+    const { session, video, env } = sessionSandbox({ video: { currentSrc: "", src: "", srcObject: new MediaStream(), muted }, globals: { MediaStream } });
+    session.tick();
+    assert.equal(session.status, "none");
+    assert.equal(session.failure, null);
+    assert.equal(video.paused, false);
+    assert.equal(env.routed, undefined);
+  }
+  // Another media object (a worker's Media Source) may hold music: held, as before.
+  const { session, video } = sessionSandbox({ video: { currentSrc: "", src: "", srcObject: {}, muted: true }, globals: { MediaStream } });
+  assert.equal(session.failure?.reason, "source");
+  assert.equal(video.paused, true);
+});
+
+test("on X and Facebook, a video near the end of its audio takes a short chunk, plays it to its cut, and keeps asking for the whole one", async () => {
+  const { session, video, engine, advance } = sessionSandbox({ social: true, video: { currentTime: 3 } });
+  const second = grid.chunkStart(1);
+  const deliver = (message) => engine.deliver({ ...message, streamId: session.workerId });
+  deliver(chunk(0));
+  assert.equal(engine.wants().at(-1).short, false, "chunk 1 has time to load in full");
+  const at = (time) => { video.currentTime = time; advance(250); session.tick(); };
+  at(second - 3.5);
+  assert.equal(engine.wants().at(-1).short, true);
+  deliver({ ...chunk(1), short: true, cut: second + 9 });
+  assert.equal(engine.wants().at(-1).short, false);
+  assert.equal(engine.wants().at(-1).chunks[0].k, 1, "still wanted in full");
+  at(second + 1);
+  assert.equal(session.intent.held, false);
+  at(second + 8.75);
+  await flush();
+  assert.equal(video.paused, true, "held before the silence past the cut");
+  advance(250);
+  session.tick();
+  assert.equal(engine.wants().at(-1).short, true, "held there, it goes on asking for the part that is there");
+  deliver(chunk(1));
+  await flush();
+  assert.equal(video.paused, false, "the whole chunk plays on");
+  assert.notEqual(engine.wants().at(-1).chunks[0].k, 1);
+});
+
+test("on X and Facebook, a held video takes a short chunk once the whole window had time to load; on YouTube never", async () => {
+  for (const social of [true, false]) {
+    const { session, video, engine, advance } = sessionSandbox({ social, video: { currentTime: 0 } });
+    session.tick();
+    assert.equal(session.intent.held, true);
+    assert.equal(engine.wants().some((want) => want.short), false);
+    advance(600);
+    session.tick();
+    assert.equal(engine.wants().at(-1).short, social);
+    if (!social) continue;
+    // What Facebook loads of a reel before it plays: about 4 s.
+    engine.deliver({ ...chunk(0), short: true, cut: 4.03, streamId: session.workerId });
+    await flush();
+    assert.equal(video.paused, false);
   }
 });
