@@ -72,6 +72,12 @@ export class PlaybackIntent {
     if (this.wantsPlay && this.video.paused) this._command("play");
   }
 
+  // The browser itself paused or played the video: back to what the user wants.
+  restore() {
+    if (this.disposed || this.held || this.video.paused !== this.wantsPlay) return;
+    this._command(this.wantsPlay ? "play" : "pause");
+  }
+
   dispose({ restore = false } = {}) {
     if (this.disposed) return;
     this.disposed = true;

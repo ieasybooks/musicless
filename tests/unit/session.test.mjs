@@ -133,6 +133,8 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
     StretchedPlayback,
     document,
   };
+  const page = new EventTarget();
+  for (const method of ["addEventListener", "removeEventListener", "dispatchEvent"]) document[method] = page[method].bind(page);
   const { settings: preferences, ...globals } = env;
   Object.assign(globals, load("failures.js", { t: env.t }), load("navigation.js", env));
   const { Session } = load("session.js", globals);
@@ -682,6 +684,32 @@ test("in Safari, logical user mute drives output gain and hidden paused tabs rel
   session.tick();
   assert.equal(session.attached, false, "hidden paused Safari tab sleeps after 5 s");
   assert.equal(env.releases, 1, "and lets go of the sound before iOS can suspend it");
+});
+
+test("in Safari, a video that can be heard goes on in a hidden tab, and one paused there stays paused", async () => {
+  const doc = { hidden: false };
+  const { session, video, engine } = sessionSandbox({ safari: true, document: doc, video: { currentTime: 3 } });
+  for (const k of [0, 1]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  await flush();
+  // WebKit pauses a muted video as its page is hidden, and plays it again as it shows.
+  const setHidden = async (hidden) => {
+    if (hidden) video.pause();
+    else video.play();
+    doc.hidden = hidden;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+  };
+  await setHidden(true);
+  assert.equal(video.paused, false, "plays on");
+  video.pause(); // the user, with the keyboard's media key
+  await flush();
+  await setHidden(false);
+  assert.equal(video.paused, true, "still paused back in the tab");
+  video.play();
+  await flush();
+  video.dataset.musiclessUserMuted = "1";
+  await setHidden(true);
+  assert.equal(video.paused, true, "one the user muted is left to Safari");
 });
 
 test("in Safari, a tab asleep before it was hidden lets go of the sound too", async () => {

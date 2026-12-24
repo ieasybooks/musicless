@@ -250,7 +250,10 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
     and silences the element natively via `video.muted = true` from the isolated
     world while Safari-only `safari-silence.js` shadows `HTMLMediaElement.prototype.muted`
     in the page world (preserving logical mute state and mapping iOS native
-    fullscreen speaker toggles to it). With that session type, WebKit neither
+    fullscreen speaker toggles to it). WebKit pauses a muted video when its
+    page is hidden and plays it again when the page shows, so `session.js` then
+    puts a video that only Musicless mutes back to what the user wants. With
+    that session type, WebKit neither
     interrupts Web Audio in a background tab nor gives up the audio session
     when iOS suspends the page, so back in Safari the context can report
     `running` while its clock stays frozen, and a new context does not start

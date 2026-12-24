@@ -147,6 +147,13 @@ export class Session {
     });
     on("abort", () => this.stopAll());
     on("encrypted", () => this.fail("protected"));
+    // Safari pauses a muted video when its page is hidden, and plays it again
+    // when the page shows, even if the user paused it in between. One that only
+    // Musicless mutes can be heard, so it does what the user wants instead.
+    this.onVisibility = () => {
+      if (video.dataset.musiclessNativeSilence === "1" && !isMuted(video) && video.volume > 0) this.intent.restore();
+    };
+    if (IN_SAFARI) document.addEventListener("visibilitychange", this.onVisibility);
     capture.watch(this);
     this.timer = setInterval(() => this.tick(), TICK_MS);
     this.checkSource();
@@ -218,6 +225,7 @@ export class Session {
     this.disposed = true;
     clearInterval(this.timer);
     for (const [type, handler] of this.listeners) this.video.removeEventListener(type, handler);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.capture.unwatch(this);
     this.stopProcessing();
     releaseRoute(this.video);
