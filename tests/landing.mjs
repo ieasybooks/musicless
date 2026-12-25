@@ -63,9 +63,10 @@ const [firstFrame, firstSound] = [2 / 30, 1024 / 48000];
 trim('voice-and-music.m4a', 'trimmed.m4a', [[12, firstSound]]);
 trim('video.mp4', 'trimmed.mp4', [[9, firstFrame]], [[.5, null], [8.5, firstSound]]);
 // The middle and the end cut off. At multiples of 160 AAC packets, FFmpeg joins the
-// sound exactly. A late start gives each track the second edit this needs.
+// sound exactly. A late start gives each track the second edit this needs; without
+// -fps_mode, FFmpeg 6 fills the picture's with repeated frames instead.
 ffmpeg(['-itsoffset', '1', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=14', '-itsoffset', '1', '-t', '14', '-i', wav,
-  ...picture, '-c:a', 'aac', '-ar', '48000', join(work, 'whole.mov')]);
+  ...picture, '-fps_mode', 'vfr', '-c:a', 'aac', '-ar', '48000', join(work, 'whole.mov')]);
 const [part, later] = [160 * 1024 / 48000, 320 * 1024 / 48000];
 trim('whole.mov', 'joined.mov', [[part, firstFrame], [part, firstFrame + later]], [[part, firstSound], [part, firstSound + later]]);
 // Android's Media3 and old versions of FFmpeg leave the sound's late start out of its length.
