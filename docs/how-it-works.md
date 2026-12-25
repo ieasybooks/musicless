@@ -115,8 +115,20 @@ video is also held while the browser keeps Musicless's sound from playing (no
 click on the page yet, or the audio device was taken away), until a click lets
 it play.
 
+Each video asks for the chunk at its playhead and the three after it, and keeps
+the five before it, so going back up to about a minute plays at once, without
+separating it again. It holds at most ten chunks of 4 MiB each.
+
 Chunks are separated in order of distance from each video's playhead, so the
-chunk a playing video needs comes before look-ahead work in any tab.
+chunk a playing video needs comes before look-ahead work in any tab. After a
+seek, the chunk being made for the old position gives way at once: it stops
+before the network, or leaves the shared model's queue (a network run already
+going cannot be stopped; its result is ignored), and the video's look-ahead
+waits until the audio at the new position has arrived; when it does, a less
+urgent job gives way then. A seek onto the chunk being made moves it up in the
+shared model's queue. So the chunk now needed is the next to run. Each tab
+keeps at most two runs posted to the model (one running, one queued), so quick
+seeks while the model is busy do not pile up 4 MiB inputs on its port.
 
 ## Before Musicless is turned on
 
@@ -177,8 +189,9 @@ which returns the memory (tests/memory.mjs checks both). In Safari, each tab
 runs its own dedicated model worker, so paused videos sleep sooner (30 s, or
 5 s when hidden) and idle engines tear down after 10 s. Captured audio is
 bounded per stream (16 MiB, or 6 MiB on iPhone) and per page (48 MiB, or 12 MiB
-on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
-(16 MiB in Safari).
+on iPhone), the worker keeps at most 64 MiB of encoded audio per video
+(16 MiB in Safari), and the page at most ten separated chunks (40 MiB) per
+video.
 
 ## Browser quirks handled
 
@@ -277,7 +290,7 @@ on iPhone), and the worker keeps at most 64 MiB of encoded audio per video
 | Hidden frame → tab worker | `Worker.postMessage` | `port` (the content script's port and one to the model), `shared-model-failed` | — |
 | Tab worker → extension frame | Worker message with a reply port | `decode-audio` (a complete in-memory audio file) when WebCodecs is unavailable in the worker | Only the frame’s own worker supplies the request and receives the decoded PCM |
 | Content script ⇄ tab worker | the handed-over port | to the worker: `stream`, `drop`, `entries`, `replayed`, `want`, `stats`, `ping`; from it: `connected`, `model`, `chunk`, `checked`, `changed`, `unsupported`, `error`, `stats`, `pong` | Nothing more: only the content script holds this port |
-| Tab worker ⇄ model worker | a port the frame hands over (`client`) | to the model: `load`, `run`, `ping`; from it: `ready`, `failed`, `result`, `error`, `pong` | Nothing more: both ends are the extension's |
+| Tab worker ⇄ model worker | a port the frame hands over (`client`) | to the model: `load`, `run`, `cancel`, `priority`, `ping`; from it: `ready`, `failed`, `result`, `error`, `pong` | Nothing more: both ends are the extension's |
 | Test copy only | `window.postMessage`, `musicless: "debug"` | `state`, `sessions`, `dump`, answered with `debug-reply` | Added by `tests/harness.mjs`; not in the release |
 
 ## Security
