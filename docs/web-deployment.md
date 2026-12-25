@@ -28,7 +28,7 @@ Its release build calls the normal `landing/build.mjs`, then adds a 404 page,
 headers and `release.json` with the commit and each file's checksum. It also
 adds `/chrome` and `/firefox` short links, which redirect (302) to the store
 listings in `landing/content.mjs`. It rejects assets over Cloudflare's 25 MiB
-limit and bundled ONNX models. When the audio tool is present, it records its
+limit and bundled ONNX models. When the file tool is present, it records its
 model URL and hash for the R2 check.
 
 Hosting tests start local Wrangler on an available loopback port and stop it
@@ -49,8 +49,8 @@ the files' bytes and this header.
 
 Set up infrastructure before merging the website deployment PR. Every
 successful main CI run deploys automatically; no enablement variable is needed.
-The browser audio tool can merge separately: the hosting pipeline supports
-the existing landing page as well as the page with MP3/M4A processing.
+The browser file tool can merge separately: the hosting pipeline supports
+the existing landing page as well as the page with audio and video processing.
 
 1. Keep Musicless on the clean deployment PR checkout. From the infrastructure
    repository, create the initial Worker:

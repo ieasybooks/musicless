@@ -36,7 +36,7 @@ async function walk(dir) {
 }
 await walk(out);
 files.sort((a, b) => a.path.localeCompare(b.path));
-// The deployment works before and after the separately reviewed audio tool.
+// The deployment works before and after the separately reviewed file tool.
 let model;
 try {
   await readFile(new URL('./audio/config.js', import.meta.url));

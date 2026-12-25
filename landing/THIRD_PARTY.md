@@ -1,4 +1,4 @@
-# Browser audio tool dependencies
+# Browser file tool dependencies
 
 The website runs its own music-removal model on the same ONNX Runtime as the
 Musicless extension. The Musicless and ONNX Runtime licenses and ONNX Runtime's

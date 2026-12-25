@@ -1,4 +1,5 @@
 import { audioCopy } from './copy.js';
+import { nextResult, dropResult, cleanResults } from './results.js';
 
 const c = audioCopy[document.documentElement.lang] || audioCopy.en;
 const $ = selector => document.querySelector(selector);
@@ -17,8 +18,13 @@ let state = 'empty', phase = '', percent = null, remaining = null, errorCode = '
 let file, info, worker, startupTimer, autoRun = false;
 let originalURL, resultURL, resultName, listening = 'processed';
 let supported = null;
+// The preview plays through one of these. Only a video's is ever on the page.
 const audio = new Audio();
 audio.preload = 'metadata';
+const video = document.createElement('video');
+video.preload = 'auto';
+video.playsInline = true;
+let player = audio;
 const busy = () => ['checking', 'working'].includes(state);
 const plural = new Intl.PluralRules(document.documentElement.lang === 'ar' ? 'ar' : 'en');
 // Shown once the first window is done: whole minutes, rounded up.
@@ -54,20 +60,21 @@ function stopWorker() {
   worker?.terminate();
   worker = undefined;
 }
-function releaseAudio() {
-  audio.pause();
-  audio.removeAttribute('src');
-  audio.load();
+function releaseMedia() {
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
   if (originalURL) URL.revokeObjectURL(originalURL);
   if (resultURL) URL.revokeObjectURL(resultURL);
   originalURL = resultURL = undefined;
+  dropResult();
 }
 function button(action, text, primary = false, disabled = false) {
   return `<button type="button" class="${primary ? 'button audio-primary' : 'audio-text'}" data-action="${action}"${disabled ? ' disabled' : ''}>${text}</button>`;
 }
 function row(change = false) {
   if (!file) return '';
-  return `<div class="audio-file-row"><span class="audio-file-type">${info ? info.format.toUpperCase() : '—'}</span><div class="audio-file-info"><p class="audio-file-name" dir="auto" title="${escape(file.name)}">${escape(file.name)}</p><p class="audio-meta"><bdi>${info ? time(info.duration) + ' · ' : ''}${(file.size / 1024 / 1024).toFixed(1)} MB</bdi></p></div>${change ? button('choose', c.change) : ''}</div><hr>`;
+  return `<div class="audio-file-row"><span class="audio-file-type">${info ? info.format.toUpperCase() : '—'}</span><div class="audio-file-info"><p class="audio-file-name" dir="auto" title="${escape(file.name)}">${escape(file.name)}</p><p class="audio-meta"><bdi>${info ? time(info.length) + ' · ' : ''}${(file.size / 1024 / 1024).toFixed(1)} MB</bdi></p></div>${change ? button('choose', c.change) : ''}</div><hr>`;
 }
 function render(focus = false) {
   const previousAction = workspace.contains(document.activeElement) ? document.activeElement.dataset.action : null;
@@ -79,22 +86,24 @@ function render(focus = false) {
   } else if (state === 'unsupported') {
     html = `<div class="audio-empty"><h2>${c.browserTitle}</h2><p class="audio-small">${c.browserCopy}</p>${button('choose', c.unavailable, true, true)}</div>`;
   } else if (state === 'ready') {
-    html = `${row(true)}<div class="audio-ready"><p class="audio-small">${formatText(c.output)}</p>${button('run', c.remove, true)}<p class="audio-hint">${c.first}</p></div>`;
+    html = `${row(true)}<div class="audio-ready"><p class="audio-small">${formatText(info.video ? c.outputVideo : c.output)}</p>${button('run', c.remove, true)}<p class="audio-hint">${c.first}</p></div>`;
   } else if (busy()) {
     const label = state === 'checking' ? 'checking' : phase;
     html = `${row()}<div class="audio-progress-content"><div class="audio-status-heading"><h2>${c[label]}</h2><span class="audio-percent" aria-hidden="true">${percent === null ? '' : percent + '%'}</span></div><progress max="100"${percent === null ? '' : ` value="${percent}"`} aria-label="${c[label]}"></progress><p class="audio-small" id="audio-progress-copy">${c[label + 'Copy']}</p>${label === 'processing' ? `<p class="audio-small" id="audio-remaining">${timeLeft(remaining)}</p>` : ''}</div><div class="audio-cancel">${button('cancel', c.cancel)}</div>`;
   } else if (state === 'done') {
-    html = `${row()}<h2>${c.done}</h2><div class="audio-listen" role="group" aria-label="${c.compare}"><button type="button" data-action="processed" aria-pressed="true">${c.processed}</button><button type="button" data-action="original" aria-pressed="false">${c.original}</button></div><div class="audio-player" dir="ltr"><button type="button" class="audio-play" data-action="play" aria-label="${c.play}">${icons.play}</button><input type="range" min="0" max="${info.duration}" step="0.1" value="0" aria-label="${c.seek}" id="audio-seek"><span class="audio-time"><span id="audio-elapsed">0:00</span> / ${time(info.duration)}</span></div><p class="audio-small" id="audio-preview-error" role="status" hidden></p><div class="audio-done-actions"><a class="button audio-primary" href="${resultURL}" download="${escape(resultName)}">${icons.download}${formatText(c.downloadFile)}</a>${button('reset', c.another)}</div>`;
+    html = `${row()}<h2>${c.done}</h2><div class="audio-listen" role="group" aria-label="${c.compare}"><button type="button" data-action="processed" aria-pressed="true">${c.processed}</button><button type="button" data-action="original" aria-pressed="false">${c.original}</button></div>${info.video ? '<div class="audio-picture" data-action="play"></div>' : ''}<div class="audio-player" dir="ltr"><button type="button" class="audio-play" data-action="play" aria-label="${c.play}">${icons.play}</button><input type="range" min="0" max="${info.length}" step="0.1" value="0" aria-label="${c.seek}" id="audio-seek"><span class="audio-time"><span id="audio-elapsed">0:00</span> / ${time(info.length)}</span></div><p class="audio-small" id="audio-preview-error" role="status" hidden></p><div class="audio-done-actions"><a class="button audio-primary" href="${resultURL}" download="${escape(resultName)}">${icons.download}${formatText(c.downloadFile)}</a>${button('reset', c.another)}</div>`;
   } else if (state === 'error') {
     const retryable = !errorCode.startsWith('file-') && errorCode !== 'decode-unsupported';
     html = `${row()}<div class="audio-error" role="alert"><h2>${retryable ? c.failed : c.errorTitle}</h2><p class="audio-small">${c.errors[errorCode] || c.errors.processing}</p></div><div class="audio-done-actions">${retryable ? button('retry', c.retry, true) : ''}${button('choose', c.another, !retryable)}</div>`;
   }
   workspace.innerHTML = html;
+  workspace.querySelector('.audio-picture')?.append(video);
   if (focus) (workspace.querySelector('button:not(:disabled), a') || workspace).focus({ preventScroll: true });
   else if (previousAction) workspace.querySelector(`[data-action="${previousAction}"]`)?.focus({ preventScroll: true });
 }
 function showError(code) {
   stopWorker();
+  dropResult();
   autoRun = false;
   errorCode = code;
   state = 'error';
@@ -133,11 +142,13 @@ function startWorker() {
           if (left) left.textContent = timeLeft(remaining);
         }
       } else if (data.type === 'done') {
-        resultURL = URL.createObjectURL(new Blob([data.buffer], { type: data.mime }));
+        resultURL = URL.createObjectURL(data.blob);
         originalURL = URL.createObjectURL(file);
-        resultName = file.name.replace(/\.(mp3|m4a)$/i, '') + '-musicless.' + info.format;
+        resultName = file.name.replace(/\.[^.]+$/, '') + '-musicless.' + info.format;
         listening = 'processed';
-        audio.src = resultURL;
+        player = info.video ? video : audio;
+        if (info.video) video.style.aspectRatio = info.video.width / info.video.height;
+        player.src = resultURL;
         state = 'done';
         stopWorker();
         render(true);
@@ -153,9 +164,20 @@ function startWorker() {
 function unavailable() {
   stopWorker(); supported = false; state = 'unsupported'; autoRun = false; render(); say(c.browserCopy);
 }
+async function chooseFile() {
+  // On Android, Chrome asks to use the camera before it opens an input that takes
+  // videos. Its newer picker goes straight to the files.
+  const android = navigator.userAgentData?.platform === 'Android' || /\bAndroid\b/i.test(navigator.userAgent);
+  if (android && window.showOpenFilePicker) try {
+    const [handle] = await showOpenFilePicker({ types: [{ accept: { 'audio/*': ['.mp3', '.m4a'], 'video/*': ['.mp4', '.mov'] } }] });
+    return selectFiles([await handle.getFile()]);
+  } catch (error) { if (error.name === 'AbortError') return; }
+  picker.value = '';
+  picker.click();
+}
 function selectFiles(files) {
   if (!files.length || busy() || supported === false) return;
-  releaseAudio();
+  releaseMedia();
   stopWorker();
   info = undefined;
   if (files.length !== 1) { file = undefined; return showError('file-multiple'); }
@@ -171,20 +193,20 @@ function run() {
   state = 'working'; phase = 'preflight'; percent = null; remaining = null;
   render(true); say(c.preflight);
   keepAwake();
-  worker.postMessage({ type: 'run' });
+  worker.postMessage({ type: 'run', resultName: info.video && nextResult() });
 }
 function reset() {
-  stopWorker(); releaseAudio(); file = info = undefined; autoRun = false;
+  stopWorker(); releaseMedia(); file = info = undefined; autoRun = false;
   picker.value = '';
   state = supported === false ? 'unsupported' : 'empty'; render(true);
 }
 
 workspace.addEventListener('click', async event => {
   const action = event.target.closest('[data-action]')?.dataset.action;
-  if (action === 'choose') { picker.value = ''; picker.click(); }
+  if (action === 'choose') chooseFile();
   if (action === 'run') run();
   if (action === 'cancel') {
-    stopWorker(); autoRun = false;
+    stopWorker(); dropResult(); autoRun = false;
     if (state === 'checking') reset(); else inspectFile();
     say(c.canceled);
   }
@@ -194,18 +216,19 @@ workspace.addEventListener('click', async event => {
     else { state = 'empty'; render(true); startWorker(); }
   }
   if (action === 'play') {
-    if (!audio.paused) audio.pause();
-    else try { await audio.play(); } catch { previewError(); }
+    if (!player.paused) player.pause();
+    else try { await player.play(); } catch { previewError(); }
   }
   if (action === 'processed' || action === 'original') {
     if (action === listening) return;
-    const position = audio.currentTime;
-    const resume = !audio.paused;
-    audio.pause(); listening = action;
-    audio.src = action === 'processed' ? resultURL : originalURL;
-    audio.currentTime = position;
+    // After the end, the other version starts over.
+    const position = player.ended ? 0 : player.currentTime;
+    const resume = !player.paused;
+    player.pause(); listening = action;
+    player.src = action === 'processed' ? resultURL : originalURL;
+    player.currentTime = position;
     for (const btn of workspace.querySelectorAll('.audio-listen button')) btn.setAttribute('aria-pressed', String(btn.dataset.action === action));
-    if (resume) try { await audio.play(); } catch { previewError(); }
+    if (resume) try { await player.play(); } catch { previewError(); }
   }
 });
 picker.addEventListener('change', () => selectFiles(picker.files));
@@ -215,21 +238,32 @@ workspace.addEventListener('dragover', event => {
 });
 workspace.addEventListener('dragleave', event => { if (!workspace.contains(event.relatedTarget)) workspace.classList.remove('dragging'); });
 workspace.addEventListener('drop', event => { event.preventDefault(); workspace.classList.remove('dragging'); selectFiles(event.dataTransfer.files); });
-workspace.addEventListener('input', event => { if (event.target.id === 'audio-seek') audio.currentTime = Number(event.target.value); });
+// Just before the end: at the end itself, Safari shows the next picture, even if it was cut.
+workspace.addEventListener('input', event => { if (event.target.id === 'audio-seek') player.currentTime = Math.min(event.target.value, info.length - 0.1); });
 function updatePlayer() {
   const play = workspace.querySelector('.audio-play');
   if (!play) return;
-  play.innerHTML = audio.paused ? icons.play : icons.pause;
-  play.setAttribute('aria-label', audio.paused ? c.play : c.pause);
-  $('#audio-seek').value = audio.currentTime;
-  $('#audio-elapsed').textContent = time(audio.currentTime);
+  play.innerHTML = player.paused ? icons.play : icons.pause;
+  play.setAttribute('aria-label', player.paused ? c.play : c.pause);
+  $('#audio-seek').value = player.currentTime;
+  // At the end of a trimmed file, Chrome's clock jumps past what was cut.
+  $('#audio-elapsed').textContent = time(player.ended ? info.length : Math.min(player.currentTime, info.length));
 }
-function previewError() {
+function previewError(text = c.previewError) {
   const el = $('#audio-preview-error');
-  if (el) { el.hidden = false; el.textContent = c.previewError; }
+  if (el) { el.hidden = false; el.textContent = text; }
 }
-for (const name of ['play', 'pause', 'ended', 'timeupdate', 'loadedmetadata']) audio.addEventListener(name, updatePlayer);
-audio.addEventListener('error', previewError);
+for (const element of [audio, video]) {
+  for (const name of ['play', 'pause', 'ended', 'timeupdate', 'loadedmetadata']) element.addEventListener(name, updatePlayer);
+  element.addEventListener('error', () => previewError());
+}
+// A browser that can't decode the picture (often a phone's HEVC) can still play the sound.
+video.addEventListener('loadedmetadata', () => {
+  const box = workspace.querySelector('.audio-picture');
+  if (!box) return;
+  box.hidden = !video.videoWidth;
+  if (box.hidden) previewError(c.previewPicture);
+});
 
 const tabs = [...document.querySelectorAll('[data-mode]')];
 function switchMode(mode, focus = false) {
@@ -243,8 +277,8 @@ function switchMode(mode, focus = false) {
   for (const el of document.querySelectorAll('[data-youtube-section], [data-youtube-questions]')) el.hidden = mode !== 'youtube';
   document.querySelector('[data-files-questions]').hidden = mode !== 'files';
   if (mode === 'files') document.querySelector('.film iframe')?.remove();
-  if (mode !== 'files') audio.pause();
-  if (mode === 'files' && supported === null && !worker) startWorker();
+  if (mode !== 'files') player.pause();
+  if (mode === 'files' && supported === null && !worker) { cleanResults(); startWorker(); }
   for (const link of document.querySelectorAll('.language-options a')) link.hash = mode === 'files' ? 'files' : '';
 }
 for (const tab of tabs) {
@@ -270,7 +304,7 @@ window.addEventListener('hashchange', () => {
   if (['#files', '#youtube', '#how', '#film', '#android-setup'].includes(location.hash)) followModeHash();
 });
 window.addEventListener('beforeunload', event => { if (busy()) { event.preventDefault(); event.returnValue = ''; } });
-window.addEventListener('pagehide', () => { stopWorker(); releaseAudio(); });
+window.addEventListener('pagehide', () => { stopWorker(); releaseMedia(); });
 window.addEventListener('pageshow', event => { if (event.persisted) reset(); });
 render();
 followModeHash();

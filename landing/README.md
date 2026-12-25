@@ -1,7 +1,8 @@
 # Musicless landing page
 
 The static site for `musicless.ieasybooks.com` has English and Arabic pages,
-with tabs for the YouTube extension and local audio processing.
+with tabs for the YouTube extension and for removing music from local audio and
+video files.
 
 ## Local preview
 
@@ -16,14 +17,14 @@ npm run preview:landing
 Open `http://localhost:8840/`. It opens in Arabic when the browser's primary
 language is Arabic and in English otherwise. Use `/en/` or `/ar/` to preview
 a specific language. Set `PORT` to change the preview port.
-Open `/en/#files` or `/ar/#files` to go straight to the audio tool.
+Open `/en/#files` or `/ar/#files` to go straight to the file tool.
 No backend, R2 credentials, or local model build is needed to use the site.
 
 ## Editing the page
 
 Edit the English and Arabic text, store links, and YouTube video IDs in
 [content.mjs](content.mjs). Rebuild the site to see your changes.
-The audio tool's copy and FAQ are in [audio/copy.js](audio/copy.js).
+The file tool's copy and FAQ are in [audio/copy.js](audio/copy.js).
 
 The About, Privacy policy, Terms of use and Contact & support pages
 (`/en/about`, `/en/privacy`, `/en/terms`, `/en/support` and the same under
@@ -39,20 +40,44 @@ every page with it word for word.
 Each page shows a local poster. Selecting it loads that language's launch video
 in YouTube's privacy-enhanced player. The link below opens the video on YouTube.
 
-## Audio processing
+## Audio and video processing
 
-- MP3 → MP3; M4A containing AAC → M4A containing AAC-LC. Mono/stereo only,
-  up to 10 minutes and 100 MiB, input sample rates 8–96 kHz. Output is 44.1 kHz,
-  96 kbps mono or 192 kbps stereo. The model preserves speech and singing;
-  separation may leave music or affect voice quality. Metadata/artwork are not copied.
+- MP3 → MP3; M4A containing AAC → M4A containing AAC-LC; MP4 and MOV videos
+  with AAC sound → the same container with AAC-LC. Mono/stereo only, up to
+  10 minutes, and up to 100 MiB for audio or 1 GiB for video, input sample rates
+  8–96 kHz. Output sound is 44.1 kHz, 96 kbps mono or 192 kbps stereo. The model
+  preserves speech and singing; separation may leave music or affect voice
+  quality. Metadata/artwork are not copied.
+- A video's picture is copied packet by packet, never decoded, so it keeps its
+  quality, frame times, rotation and HDR colours, and the browser does not have
+  to be able to play it (then the preview is sound only). The sound keeps its
+  place under the picture. With several soundtracks, the default AAC one is
+  kept; the others, subtitles, chapters and Dolby Vision metadata are not.
+- A trimmed M4A, MP4 or MOV file can still hold what was cut, hidden from players
+  by its edit list. MediaBunny writes only simple edit lists, so
+  [audio/edits.js](audio/edits.js) copies the file's own to the download, which
+  then plays the same. A cut picture stays hidden inside, as in the original.
+  Sound cut from the start or end is left out, and the 10 minutes count only what
+  players show. (Firefox ignores cuts at the end or in the middle, in any file.)
+- A finished video can be too big for memory, so
+  [audio/sink.js](audio/sink.js) writes it to the site's private storage (OPFS).
+  [audio/results.js](audio/results.js) deletes it when another file is chosen,
+  the run is canceled or fails, or the page closes. If that last step never ran,
+  the next visit to the tool deletes it; a Web Lock marks the results of pages
+  that are still open. Audio, and videos in browsers or private windows without
+  that storage, stay in memory.
 - Capability detection runs in the worker: secure context, WebAssembly SIMD,
   WebCodecs audio decoding, and the actual file's decoder configuration. There
-  is no browser-name allowlist. M4A with Apple Lossless, video, multitrack,
-  protected/unreadable files and other formats receive an explanation.
-- File selection inspects the container/codec/duration with MediaBunny. Submit
-  checks the output settings, lazily registers the official MediaBunny MP3 or
-  AAC WASM encoder when the native encoder is unavailable, and performs a real
+  is no browser-name allowlist. M4A with Apple Lossless, multitrack audio files,
+  videos without AAC sound, protected/unreadable files and other formats receive
+  an explanation.
+- File selection inspects the container/codec/duration with MediaBunny and
+  decodes the first sound for its real sample rate. Submit lazily registers the
+  official MediaBunny MP3 or AAC WASM encoder (a browser's own AAC encoder can
+  delay the sound against the picture, WebKit's by 93 ms), and performs a real
   short decode/encode before downloading the model.
+- On Android, Chrome asks to use the camera before it opens a file input that
+  takes videos, so the button opens `showOpenFilePicker` there instead.
 - The website has its own music-removal model, separate from the extension's
   Spleeter: a 47.3 MiB ONNX graph (12M float32 weights, band-split recurrent
   layers) that reads the full-band complex spectrum of a stereo window and
@@ -73,7 +98,8 @@ in YouTube's privacy-enhanced player. The link below opens the video on YouTube.
   a few minutes. The tool shows the time left after the first window and keeps
   the screen awake while it works (phones pause hidden pages). Decoding is
   bounded to one window plus resampling margins. Export is incremental; only
-  compressed output is retained.
+  compressed output is retained. A 10-minute, 900 MB video peaks at about 1.1 GB
+  of memory for the whole browser.
 - Multithreading would need cross-origin isolation headers, which would block
   the home page's YouTube player, and the model's recurrent layers gain little
   from more threads, so the tool stays single-threaded.
@@ -119,10 +145,12 @@ npm run test:landing
 The landing suite builds and serves on port 8841 (override with
 `LANDING_TEST_PORT`), launches Chrome (`CHROME` can override the executable),
 and downloads the actual R2 model. Set `FIREFOX=/path/to/firefox` to run the same
-suite in Firefox instead. It uses synthetic audio to check real MP3
-and AAC M4A downloads, duration/channels, audio agreement with the Python
-reference, native and WASM encoders, caching, retries, cancellation, validation,
-capability gating and English/Arabic responsive layouts. It also checks the
+suite in Firefox instead. It uses synthetic audio and video to check real MP3,
+AAC M4A, MP4 and MOV downloads, duration/channels, audio agreement with the
+Python reference, unchanged pictures with their sound in sync, private storage
+and its cleanup, the WASM encoders, Android's file picker, caching, retries,
+cancellation, validation, capability gating and English/Arabic responsive
+layouts. It also checks the
 About, Privacy policy, Terms of use and Contact & support pages against the
 approved text, with their links, footer, sitemap entries and layout.
 Artifacts stay ignored under `tests/.work/landing`. The site never needs this

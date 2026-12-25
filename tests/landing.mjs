@@ -3,12 +3,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { chromePath } from '../tools/chrome.mjs';
-import { MODEL_URL, MODEL_SHA256, CACHE_NAME } from '../landing/audio/config.js';
+import { MODEL_URL, MODEL_SHA256, CACHE_NAME, RESULTS_FOLDER } from '../landing/audio/config.js';
 import { content, stores } from '../landing/content.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -25,6 +25,55 @@ ffmpeg(['-i', join(work, 'voice-and-music.wav'), '-t', '3', '-ar', '22050', '-ac
 ffmpeg(['-i', join(work, 'voice-and-music.wav'), '-t', '1', '-c:a', 'alac', join(work, 'lossless.m4a')]);
 ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '601', '-c:a', 'libmp3lame', '-b:a', '32k', join(work, 'too-long.mp3')]);
 writeFileSync(join(work, 'broken.mp3'), 'Not an MP3');
+// Videos with what phones and editors produce: B-frames, sound that starts late,
+// has a gap and ends early, a rotated picture, and a second soundtrack before the
+// main one.
+const picture = ['-c:v', 'libx264', '-b:v', '3M', '-bf', '3', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'];
+const wav = join(work, 'voice-and-music.wav');
+ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=16', '-itsoffset', '0.5', '-t', '13', '-i', wav, '-map', '0:v', '-map', '1:a',
+  ...picture, '-af', "aselect='not(between(t,4,6.5))'", '-c:a', 'aac', '-ar', '48000', join(work, 'video.mp4')]);
+ffmpeg(['-f', 'lavfi', '-i', 'sine=f=300:r=48000:d=14', '-display_rotation', '90', '-i', join(work, 'video.mp4'), '-map', '1:v', '-map', '0:a', '-map', '1:a',
+  '-c', 'copy', '-c:a:0', 'aac', '-ac:a:0', '2', '-b:a:0', '256k', '-disposition:a:0', '0', '-disposition:a:1', 'default', join(work, 'phone.mov')]);
+writeFileSync(join(work, 'incomplete.mp4'), readFileSync(join(work, 'video.mp4')).subarray(0, -5000));
+ffmpeg(['-i', join(work, 'video.mp4'), '-map', '0:v', '-c', 'copy', join(work, 'silent.mp4')]);
+ffmpeg(['-i', join(work, 'video.mp4'), '-t', '2', '-c:v', 'copy', '-c:a', 'libopus', join(work, 'opus.mp4')]);
+ffmpeg(['-i', join(work, 'video.mp4'), '-t', '2', '-c:v', 'mjpeg', '-c:a', 'copy', join(work, 'mjpeg.mov')]);
+ffmpeg(['-i', join(work, 'video.mp4'), '-c', 'copy', '-movflags', 'frag_keyframe', join(work, 'fragmented.mp4')]);
+// Trims a file as players and phones can: only its edit lists change, and what was
+// cut stays inside. For each track, the parts to show: [seconds, from which second
+// (null: nothing)].
+function trim(source, name, ...tracks) {
+  const file = readFileSync(join(work, source));
+  const scale = file.readUInt32BE(file.indexOf('mvhd') + 16);
+  let at = 0;
+  for (const parts of tracks) {
+    const [length, media, list] = ['tkhd', 'mdhd', 'elst'].map(box => file.indexOf(box, at));
+    assert.equal(file.readUInt32BE(list + 8), parts.length);
+    parts.forEach(([seconds, from], i) => {
+      file.writeUInt32BE(Math.round(seconds * scale), list + 12 + i * 12);
+      file.writeInt32BE(from === null ? -1 : Math.round(from * file.readUInt32BE(media + 16)), list + 16 + i * 12);
+    });
+    file.writeUInt32BE(Math.round(parts.reduce((sum, [seconds]) => sum + seconds, 0) * scale), length + 24);
+    at = media + 4;
+  }
+  writeFileSync(join(work, name), file);
+}
+// The end cut off. The picture and sound start at these times inside their tracks.
+const [firstFrame, firstSound] = [2 / 30, 1024 / 48000];
+trim('voice-and-music.m4a', 'trimmed.m4a', [[12, firstSound]]);
+trim('video.mp4', 'trimmed.mp4', [[9, firstFrame]], [[.5, null], [8.5, firstSound]]);
+// The middle and the end cut off. At multiples of 160 AAC packets, FFmpeg joins the
+// sound exactly. A late start gives each track the second edit this needs; without
+// -fps_mode, FFmpeg 6 fills the picture's with repeated frames instead.
+ffmpeg(['-itsoffset', '1', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=14', '-itsoffset', '1', '-t', '14', '-i', wav,
+  ...picture, '-fps_mode', 'vfr', '-c:a', 'aac', '-ar', '48000', join(work, 'whole.mov')]);
+const [part, later] = [160 * 1024 / 48000, 320 * 1024 / 48000];
+trim('whole.mov', 'joined.mov', [[part, firstFrame], [part, firstFrame + later]], [[part, firstSound], [part, firstSound + later]]);
+// Android's Media3 and old versions of FFmpeg leave the sound's late start out of its length.
+const late = readFileSync(join(work, 'video.mp4'));
+const [length, start] = [['tkhd', 24], ['elst', 12]].map(([box, offset]) => late.lastIndexOf(box) + offset);
+late.writeUInt32BE(late.readUInt32BE(length) - late.readUInt32BE(start), length);
+writeFileSync(join(work, 'late.mp4'), late);
 // The offline reference runs the exact model file the browser downloads from R2.
 const modelPath = join(work, 'model.onnx');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -46,7 +95,7 @@ const browser = await puppeteer.launch({
     extraPrefsFirefox: {
       'browser.download.folderList': 2, 'browser.download.dir': work,
       'browser.download.useDownloadDir': true, 'browser.download.alwaysOpenPanel': false,
-      'browser.helperApps.neverAsk.saveToDisk': 'audio/mpeg,audio/mp4',
+      'browser.helperApps.neverAsk.saveToDisk': 'audio/mpeg,audio/mp4,video/mp4,video/quicktime',
       'media.volume_scale': '0.0',
     },
   } : { executablePath: chromePath() }), headless: true,
@@ -75,8 +124,13 @@ await page.evaluateOnNewDocument(() => {
         const mode = ${mode};
         if (mode.bootstrapFail) throw new Error('Test: worker module failed to load');
         if (mode.noDecoder) self.AudioDecoder = undefined;
-        if (mode.noEncoder) self.AudioEncoder = undefined;
+        if (mode.nativeEncoder) self.AudioEncoder = class {
+          static isConfigSupported = async config => ({supported: true, config});
+          constructor() { throw new Error('Test: the browser encoder was used'); }
+        };
         if (mode.noCache) Object.defineProperty(self, 'caches', {value: {open: async () => {throw new Error('Storage blocked')}}});
+        if (mode.noStorage) navigator.storage.getDirectory = async () => {throw new Error('Storage blocked')};
+        if (mode.fullStorage) FileSystemSyncAccessHandle.prototype.write = () => 2 ** 32 - 8; // As in a full private window of Chrome.
         if (mode.holdDone) {
           const realPost = self.postMessage;
           self.postMessage = (...args) => { if (args[0].type !== 'done') realPost(...args); };
@@ -120,12 +174,18 @@ async function submit() {
   const result = await state(['done', 'error']);
   assert.equal(result.state, 'done', result.text);
 }
-async function download(name, codec, channels = 2, duration = 30) {
+async function save(name) {
   const path = join(work, name);
   rmSync(path, { force: true });
   await page.click('a[download]');
-  for (let i = 0; i < 200 && !existsSync(path); i++) await new Promise(resolve => setTimeout(resolve, 50));
-  assert.ok(existsSync(path), 'Download completed');
+  // Firefox first creates an empty file.
+  const saved = () => statSync(path, { throwIfNoEntry: false })?.size;
+  for (let i = 0; i < 200 && !saved(); i++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(saved(), 'Download completed');
+  return path;
+}
+async function download(name, codec, channels = 2, duration = 30) {
+  const path = await save(name);
   const metadata = probe(path);
   assert.equal(metadata.streams.length, 1);
   assert.equal(metadata.streams[0].codec_name, codec);
@@ -135,6 +195,51 @@ async function download(name, codec, channels = 2, duration = 30) {
   assert.ok(Math.abs(Number(metadata.format.duration) - duration) < .15, metadata.format.duration);
   console.log(`PASS ${name}: ${codec}, ${channels} channel(s), ${metadata.format.duration}s`);
   return path;
+}
+// The names of the results in private storage, or [] without any.
+async function stored() {
+  return page.evaluate(async name => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      return await Array.fromAsync((await root.getDirectoryHandle(name)).keys());
+    } catch (error) { if (error.name === 'NotFoundError') return []; throw error; }
+  }, RESULTS_FOLDER);
+}
+async function storedCount(count) {
+  for (let i = 0; i < 60 && (await stored()).length !== count; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await stored()).length, count, 'Results in private storage');
+}
+const output = args => execFileSync(args[0], args.slice(1), { encoding: 'utf8', maxBuffer: 1e8 });
+// The picture must be the same packets, shown at the same times, the same way up.
+const pictureOf = path => ({
+  packets: output(['ffmpeg', '-v', 'error', '-i', path, '-map', '0:v', '-c', 'copy', '-f', 'md5', '-']),
+  times: output(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', path])
+    .match(/-?[\d.]+/g).map(time => Number(time).toFixed(3)).join(),
+  matrix: probe(path).streams.find(stream => stream.codec_type === 'video').side_data_list?.map(data => data.displaymatrix).join(),
+});
+// Decoded with silence up to the first sound, so that sample 0 is the video's start.
+const soundOf = (path, track) => {
+  const pcm = path + '.f32';
+  ffmpeg(['-i', path, '-map', `0:a:${track}`, '-af', 'aresample=async=1:first_pts=0', '-ar', '44100', '-ac', '1', '-f', 'f32le', pcm]);
+  return pcm;
+};
+async function checkVideo(name, track) {
+  const input = join(work, name);
+  const path = await save(name.replace('.', '-musicless.'));
+  const { streams } = probe(path);
+  assert.deepEqual(streams.map(stream => stream.codec_name), ['h264', 'aac']);
+  assert.deepEqual(pictureOf(path), pictureOf(input), name + ' keeps its picture');
+  const metrics = execFileSync(python, ['-c', `
+import numpy as np
+x, y = (np.fromfile(path, '<f4') for path in ${JSON.stringify([soundOf(input, track), soundOf(path, 0)])})
+n = min(len(x), len(y)); size = 1 << int(np.ceil(np.log2(2 * n)))
+match = np.fft.irfft(np.fft.rfft(y[:n], size) * np.conj(np.fft.rfft(x[:n], size)))
+shift = int(np.argmax(match)); shift -= size if shift > size // 2 else 0
+score = match.max() / np.sqrt((x[:n] ** 2).sum() * (y[:n] ** 2).sum())
+print(f'sound {shift / 44.1:.1f} ms from the original, correlation {score:.2f}')
+assert abs(shift) < 441 and .8 < score < .95 and abs(len(x) - len(y)) < 4410
+`], { encoding: 'utf8' });
+  console.log(`PASS ${name}: picture unchanged, ${metrics.trim()}`);
 }
 async function mode(value) { await page.evaluate(value => { window.testMode = value; }, value); }
 async function clearCache() { await page.evaluate(name => caches.delete(name), CACHE_NAME); }
@@ -146,7 +251,7 @@ const site = join(root, 'dist/landing');
 const origin = 'https://musicless.ieasybooks.com';
 const textPages = ['about', 'privacy', 'terms', 'support'];
 const dated = { privacy: true, terms: true };
-const updated = { en: 'Last updated: November 24, 2026', ar: 'آخر تحديث: 24 نوفمبر 2026' };
+const updated = { en: 'Last updated: December 25, 2026', ar: 'آخر تحديث: 25 ديسمبر 2026' };
 const footerLinks = {
   en: [['About', '/en/about'], ['Privacy policy', '/en/privacy'], ['Terms of use', '/en/terms'],
     ['Contact & support', '/en/support'], ['Source code', 'https://github.com/ieasybooks/musicless']],
@@ -408,17 +513,121 @@ assert score > 20, score
     console.log('PASS', input, metrics.trim());
   }
 
-  await mode({ noEncoder: true });
+  await mode({ nativeEncoder: true });
   assert.equal((await choose('voice-and-music.m4a')).state, 'ready');
   await submit();
   await download('voice-and-music-musicless.m4a', 'aac');
-  console.log('PASS official AAC WASM fallback with native AudioEncoder disabled');
+  console.log('PASS official AAC WASM encoder, even with a native AudioEncoder');
   await page.click('[data-action=reset]');
   await mode({});
   assert.equal((await choose('mono.mp3')).state, 'ready');
   await submit();
   await download('mono-musicless.mp3', 'mp3', 1, 3);
   await page.click('[data-action=reset]');
+
+  // The very first result is deleted too when the visitor leaves the page.
+  await choose('video.mp4');
+  await submit();
+  await storedCount(1);
+  await page.goto(`http://127.0.0.1:${port}/en/about`);
+  await storedCount(0);
+  await page.goto(`http://127.0.0.1:${port}/en/#files`);
+  console.log('PASS leaving the page deletes the first result');
+
+  // Videos: the picture is copied, the sound keeps its place, the preview shows
+  // both, and the result is deleted once another file is chosen.
+  assert.equal((await choose('video.mp4')).state, 'ready');
+  await submit();
+  await storedCount(1);
+  await page.waitForFunction(() => document.querySelector('.audio-picture video').videoWidth === 640);
+  await page.screenshot({ path: join(work, 'video-done-en.png'), fullPage: true });
+  await page.click('.audio-picture');
+  await page.waitForFunction(() => document.querySelector('.audio-picture video').currentTime > .2);
+  await page.click('[data-action=original]');
+  await page.waitForFunction(() => document.querySelector('.audio-picture video').currentTime > .5);
+  assert.equal(await page.$eval('#audio-preview-error', element => element.hidden), true);
+  // The icon is redrawn while the file plays, also between pressing and letting go.
+  await page.hover('.audio-play');
+  await page.mouse.down();
+  await page.$eval('.audio-picture video', video => video.dispatchEvent(new Event('timeupdate')));
+  await page.mouse.up();
+  assert.equal(await page.$eval('.audio-picture video', video => video.paused), true, 'Pause works on the first click');
+  await checkVideo('video.mp4', 0);
+  await page.click('[data-action=reset]');
+  await storedCount(0);
+  assert.equal((await choose('phone.mov')).state, 'ready');
+  await submit();
+  await checkVideo('phone.mov', 1);
+
+  // A trimmed file stays trimmed, even if what was cut is still inside.
+  for (const [name, length] of [['trimmed.mp4', '0:09'], ['joined.mov', '0:06']]) {
+    await page.click('[data-action=reset]');
+    assert.ok((await choose(name)).text.includes(length), name + ' shows its trimmed length');
+    await submit();
+    await checkVideo(name, 0);
+    if (name !== 'trimmed.mp4') continue; // Firefox stops at a cut in the middle.
+    // At the very end, Safari shows the picture that comes next in the file, even if it was cut.
+    const clock = () => page.$eval('.audio-picture video', video => video.currentTime);
+    const end = await page.$eval('#audio-seek', slider => {
+      slider.value = slider.max;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      return Number(slider.max);
+    });
+    assert.ok(Math.abs(await clock() - end + .1) < .01, 'The slider stops just before the end');
+    await page.click('.audio-play');
+    await page.waitForFunction(() => document.querySelector('.audio-picture video').ended);
+    await page.click('[data-action=original]');
+    assert.equal(await clock(), 0, 'After the end, the other version starts over');
+  }
+  await page.click('[data-action=reset]');
+  await choose('trimmed.m4a');
+  await submit();
+  await download('trimmed-musicless.m4a', 'aac', 2, 12);
+  await page.click('[data-action=reset]');
+  await choose('phone.mov');
+  await submit();
+
+  // A page that is gone can leave its result behind; one that is open keeps it.
+  await page.evaluate(async name => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
+    await folder.getFileHandle('closed-page', { create: true });
+  }, RESULTS_FOLDER);
+  const other = await browser.newPage();
+  await other.goto(`http://127.0.0.1:${port}/en/#files`);
+  await storedCount(1);
+  await other.close();
+  await page.bringToFront();
+  await checkVideo('phone.mov', 1);
+  await page.click('[data-action=reset]');
+  await storedCount(0);
+  console.log('PASS cleaning up results of this page and of closed ones');
+
+  await choose('video.mp4');
+  await page.click('[data-action=run]');
+  await page.waitForFunction(() => document.querySelector('.audio-status-heading')?.textContent.includes('Removing music'));
+  await storedCount(1);
+  await new Promise(resolve => setTimeout(resolve, 500)); // Until the model runs: a worker stopped there keeps its file for longer.
+  await page.click('[data-action=cancel]');
+  await state(['ready']);
+  await storedCount(0);
+  console.log('PASS cancelling a video deletes what was saved');
+  await mode({ noStorage: true });
+  await choose('video.mp4');
+  await submit();
+  assert.deepEqual(await stored(), []);
+  await checkVideo('video.mp4', 0);
+  await page.click('[data-action=reset]');
+  console.log('PASS videos without private storage');
+  await mode({ fullStorage: true });
+  await choose('video.mp4');
+  await page.click('[data-action=run]');
+  assert.ok((await state(['done', 'error'])).text.includes('enough free space'));
+  await storedCount(0);
+  await mode({});
+  await page.click('[data-action=retry]');
+  assert.equal((await state(['done', 'error'])).state, 'done');
+  await page.click('[data-action=reset]');
+  console.log('PASS a full disk, then Retry');
 
   if (process.env.LANDING_LONG === '1') {
     ffmpeg(['-stream_loop', '19', '-i', join(work, 'voice-and-music.mp3'), '-t', '600', '-c:a', 'copy', join(work, 'ten-minutes.mp3')]);
@@ -430,7 +639,10 @@ assert score > 20, score
     await page.click('[data-action=reset]');
   }
 
-  for (const [name, text] of [['lossless.m4a', 'Apple Lossless'], ['broken.mp3', 'couldn’t be read'], ['too-long.mp3', '10 minutes'], ['voice-and-music.wav', 'Choose an MP3']]) {
+  // Fragmented files give the length of their first part only.
+  for (const name of ['fragmented.mp4', 'late.mp4']) assert.match((await choose(name)).text, /0:16/, name + ' keeps its length');
+  for (const [name, text] of [['lossless.m4a', 'Apple Lossless'], ['broken.mp3', 'couldn’t be read'], ['incomplete.mp4', 'couldn’t be read'], ['too-long.mp3', '10 minutes'], ['voice-and-music.wav', 'Choose an MP3'],
+    ['silent.mp4', 'no sound'], ['opus.mp4', 'AAC sound'], ['mjpeg.mov', 'picture isn’t in a supported format']]) {
     await clearEvents();
     const result = await choose(name);
     assert.equal(result.state, 'error', result.text);
@@ -439,17 +651,46 @@ assert score > 20, score
     console.log('PASS rejects', name, 'before model download');
   }
 
-  await clearEvents();
-  await page.evaluate(() => {
-    const input = document.querySelector('#audio-file');
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([new Uint8Array(100 * 1024 * 1024 + 1)], 'oversized.mp3'));
-    input.files = transfer.files;
-    input.dispatchEvent(new Event('change'));
+  for (const [name, megabytes, text] of [['oversized.mp3', 100, 'smaller than 100 MB'], ['oversized.mp4', 1024, 'smaller than 1 GB']]) {
+    await clearEvents();
+    await page.evaluate((name, megabytes) => {
+      const input = document.querySelector('#audio-file');
+      const transfer = new DataTransfer();
+      const megabyte = new Blob([new Uint8Array(1024 * 1024)]);
+      transfer.items.add(new File([...Array(megabytes).fill(megabyte), 'x'], name));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    }, name, megabytes);
+    await page.waitForFunction(text => document.querySelector('#audio-workspace').innerText.includes(text), { timeout: 90000 }, text);
+    assert.ok(!(await events()).some(event => event.type === 'test-fetch'));
+  }
+  console.log('PASS size limits before decoding or model download');
+
+  // Android's Chrome asks for the camera before the usual picker, so the newer one
+  // opens. Tablets call themselves Linux PCs in all but the platform hint.
+  const phone = await browser.newPage();
+  await phone.evaluateOnNewDocument(() => {
+    Object.defineProperty(navigator, 'userAgentData', { value: { platform: 'Android' } });
+    const answers = [
+      () => { throw new DOMException('Closed', 'AbortError'); },
+      () => [{ getFile: async () => new File(['Not a video'], 'broken.mp4') }],
+      () => { throw new DOMException('Blocked', 'SecurityError'); },
+    ];
+    window.showOpenFilePicker = async () => answers.shift()();
+    HTMLInputElement.prototype.click = () => { window.inputOpened = true; };
   });
-  assert.ok((await state(['error'])).text.includes('smaller than 100 MB'));
-  assert.ok(!(await events()).some(event => event.type === 'test-fetch'));
-  console.log('PASS size limit before decoding or model download');
+  await phone.goto(`http://127.0.0.1:${port}/en/#files`);
+  await phone.waitForSelector('[data-state=empty] [data-action=choose]:not([disabled])', { visible: true });
+  await phone.click('[data-action=choose]');
+  assert.equal(await phone.$eval('#audio-workspace', element => element.dataset.state), 'empty', 'Closing the picker changes nothing');
+  await phone.click('[data-action=choose]');
+  await phone.waitForFunction(() => document.querySelector('[data-state=error]')?.innerText.includes('couldn’t be read'));
+  assert.equal(await phone.evaluate(() => window.inputOpened), undefined);
+  await phone.click('[data-action=choose]');
+  await phone.waitForFunction(() => window.inputOpened);
+  await phone.close();
+  await page.bringToFront();
+  console.log('PASS choosing a file on Android without the camera prompt');
 
   await clearCache();
   await mode({ failModel: true });

@@ -2,6 +2,7 @@ import { analyze, synthesize } from './dsp.js';
 import { applyFades, RATE, STRIDE_SAMPLES } from './grid.js';
 import { inspect, prepareEncoder, preflight, makeOutput, encode, readWindow, joinWindow } from './media.js';
 import { getModel } from './model-cache.js';
+import { openSink, sinkTarget } from './sink.js';
 
 let media;
 let busy = false;
@@ -31,7 +32,7 @@ self.onmessage = async ({ data }) => {
       stage = 'encode-unsupported';
       report('preflight');
       await prepareEncoder(info);
-      await preflight(track, info);
+      await preflight(media);
       stage = 'model-download';
       const bytes = await getModel(report);
       report('initialize');
@@ -41,7 +42,8 @@ self.onmessage = async ({ data }) => {
       const { createModel } = await import(new URL('../engine/model.js', import.meta.url).href);
       const model = await createModel(bytes);
       stage = 'processing';
-      const { output, source, target } = makeOutput(info);
+      const sink = await openSink(data.resultName);
+      const { output, source, copyPicture, finish } = await makeOutput(media, sinkTarget(sink));
       try {
         await output.start();
         const total = Math.round(info.duration * RATE);
@@ -57,7 +59,10 @@ self.onmessage = async ({ data }) => {
           const voices = info.channels === 1 ? [left] : [left, right];
           applyFades(voices, k);
           tail = joinWindow(voices, tail);
-          await encode(source, voices, start, Math.min(STRIDE_SAMPLES, total - start));
+          const length = Math.min(STRIDE_SAMPLES, total - start);
+          // The sound first: a picture stays in memory until the sound under it is there.
+          await encode(source, info, voices, start, length);
+          await copyPicture(info.start + (start + length) / RATE);
           // Every window costs about the same, so the time so far predicts the rest.
           const remaining = (performance.now() - started) / 1000 / (k + 1) * (windows - k - 1);
           report('processing', Math.min(100, Math.floor((start + STRIDE_SAMPLES) / total * 100)), remaining);
@@ -65,9 +70,10 @@ self.onmessage = async ({ data }) => {
         stage = 'export';
         report('export');
         source.close();
-        await output.finalize();
-        const buffer = target.buffer;
-        postMessage({ type: 'done', buffer, mime: info.format === 'mp3' ? 'audio/mpeg' : 'audio/mp4' }, [buffer]);
+        await copyPicture(Infinity); // A picture can go on after its sound ends.
+        const end = await finish();
+        if (end) sink.write(end.data, end.position);
+        postMessage({ type: 'done', blob: await sink.finish(info.mime) });
       } finally {
         if (output.state !== 'finalized') await output.cancel();
         input.dispose();
