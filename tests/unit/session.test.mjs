@@ -30,7 +30,7 @@ class Video extends EventTarget {
   }
 }
 
-function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, document = { hidden: false } } = {}) {
+function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, slowScripts = false, reloadsTab = true, document = { hidden: false, readyState: "loading" } } = {}) {
   let now = 1000;
   const param = () => ({ value: 1, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} });
   const started = [];
@@ -95,7 +95,17 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       graph.ctx = ctx;
       return ctx;
     },
+    releaseSafariAudio: () => { env.releases = (env.releases ?? 0) + 1; },
+    restartSafariAudio: ({ fresh }) => {
+      (env.restarts ??= []).push(fresh);
+      if (fresh) env.refreshSafariAudio();
+      return Promise.resolve();
+    },
     settings: { autoStart: true, consented: true, ...settings },
+    scriptsRunSlowly: () => {
+      env.speedChecks = (env.speedChecks ?? 0) + 1;
+      return slowScripts;
+    },
     resumeAudio() {},
     routeElement: (v) => {
       env.routed = (env.routed ?? 0) + 1;
@@ -104,7 +114,13 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       return graph;
     },
     performance: { now: () => now },
-    chrome: { runtime: { id: "test", getManifest: () => ({}), getURL: (file) => file } },
+    chrome: {
+      runtime: {
+        id: "test", getManifest: () => ({}), getURL: (file) => file,
+        // background.js: whether it loads the tab again
+        sendMessage: async (message) => { (env.messages ??= []).push(message); return reloadsTab; },
+      },
+    },
     setInterval: () => 0,
     clearInterval() {},
     setTimeout: () => 0,
@@ -117,6 +133,8 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
     StretchedPlayback,
     document,
   };
+  const page = new EventTarget();
+  for (const method of ["addEventListener", "removeEventListener", "dispatchEvent"]) document[method] = page[method].bind(page);
   const { settings: preferences, ...globals } = env;
   Object.assign(globals, load("failures.js", { t: env.t }), load("navigation.js", env));
   const { Session } = load("session.js", globals);
@@ -239,6 +257,72 @@ test("a new source gets a fresh hold deadline", () => {
   advance(30000);
   session.tick();
   assert.equal(session.failure?.reason, "slow");
+});
+
+test("Safari: a first chunk that is not there after 4 s in Enhanced Security mode has the tab loaded again", async () => {
+  const { session, env, reloads, advance } = sessionSandbox({ safari: true, slowScripts: true, video: { currentTime: 75.6 } });
+  assert.equal(session.intent.held, true, "held for the first chunk");
+  advance(3500);
+  session.tick();
+  assert.equal(env.speedChecks ?? 0, 0, "scripts are timed only when the wait is long enough to matter");
+  advance(1000);
+  session.tick();
+  session.tick();
+  await flush();
+  assert.deepEqual(plain(env.messages), [{ type: "leave-enhanced-security" }], "asked once");
+  assert.equal(session.failure, null, "the page waits for its reload");
+  assert.equal(reloads.length, 0, "the background page loads it, not the page itself");
+
+  // A reload that never comes: the panel offers it.
+  advance(5500);
+  session.tick();
+  assert.equal(session.failure?.reason, "guarded");
+  assert.equal(session.failure.action, "reload");
+  assert.equal(env.messages.length, 1);
+  session.retry();
+  assert.deepEqual(plain(env.messages[1]), { type: "leave-enhanced-security", asked: true }, "Reload page asks for it again");
+  assert.equal(reloads.length, 0, "an embedded player's own reload would not leave that mode");
+});
+
+test("Safari: in Enhanced Security mode, a tab the background page will not load again fails at once, with Reload page", async () => {
+  const { session, env, advance } = sessionSandbox({ safari: true, slowScripts: true, reloadsTab: false });
+  advance(4500);
+  session.tick();
+  await flush();
+  assert.equal(env.messages.length, 1);
+  assert.equal(session.failure?.reason, "guarded");
+  assert.equal(session.failure.action, "reload");
+});
+
+test("Safari: a slow first chunk with scripts at full speed waits the whole time, then fails as slow", () => {
+  const { session, advance } = sessionSandbox({ safari: true });
+  advance(5000);
+  session.tick();
+  assert.equal(session.failure, null, "an ordinary device that is slow to start is given time");
+  advance(26000);
+  session.tick();
+  assert.equal(session.failure?.reason, "slow");
+});
+
+test("Enhanced Security is only looked for in Safari, and only before the first chunk", () => {
+  const chrome = sessionSandbox({ slowScripts: true });
+  chrome.advance(5000);
+  chrome.session.tick();
+  assert.equal(chrome.session.failure, null);
+  assert.equal(chrome.env.speedChecks ?? 0, 0);
+
+  const { session, video, engine, env, advance } = sessionSandbox({ safari: true, slowScripts: true, video: { currentTime: 3 } });
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  engine.deliver({ ...chunk(1), streamId: session.workerId });
+  session.tick();
+  video.currentTime = 40; // a seek to audio that is not made yet
+  session.tick();
+  assert.equal(session.intent.held, true);
+  advance(5000);
+  session.tick();
+  assert.notEqual(session.failure?.reason, "guarded", "audio was made here, so this page is fast enough");
+  assert.equal(env.speedChecks ?? 0, 0);
+  assert.equal(env.messages, undefined, "no reload asked for");
 });
 
 test("a changed duration is passed on to the worker", () => {
@@ -494,6 +578,13 @@ test("a stream whose audio went by before consent holds the video and asks for a
   assert.equal(session.intent.held, true);
 });
 
+test("on a page that was open before Musicless was allowed on it, a video whose audio is unknown asks for a reload", () => {
+  const { session, advance } = sessionSandbox({ streams: {}, document: { hidden: false, readyState: "complete" } });
+  advance(2500);
+  session.tick();
+  assert.equal(session.failure?.reason, "missed");
+});
+
 test("while the browser keeps the sound from playing, the video is held (not failed) until it can", () => {
   for (const state of ["suspended", "interrupted"]) {
     const { session, video, engine, ctx, advance } = sessionSandbox({ video: { currentTime: 3 } });
@@ -574,9 +665,9 @@ for (const autoStart of [true, false]) {
   });
 }
 
-test("in Safari, logical user mute drives output gain and hidden paused tabs release the engine quickly", async () => {
+test("in Safari, logical user mute drives output gain and hidden paused tabs release the engine and the sound quickly", async () => {
   const doc = { hidden: true };
-  const { session, video, graph, engine, advance } = sessionSandbox({
+  const { session, video, graph, engine, env, advance } = sessionSandbox({
     safari: true,
     document: doc,
     video: { currentTime: 3, muted: true, volume: 0.75, dataset: { musiclessUserMuted: "0" } },
@@ -592,9 +683,64 @@ test("in Safari, logical user mute drives output gain and hidden paused tabs rel
   advance(6000);
   session.tick();
   assert.equal(session.attached, false, "hidden paused Safari tab sleeps after 5 s");
+  assert.equal(env.releases, 1, "and lets go of the sound before iOS can suspend it");
 });
 
-test("in Safari, a frozen AudioContext clock refreshes at 1x and 0.5x without false positives, and fails closed past the retry cap", () => {
+test("in Safari, a video that can be heard goes on in a hidden tab, and one paused there stays paused", async () => {
+  const doc = { hidden: false };
+  const { session, video, engine } = sessionSandbox({ safari: true, document: doc, video: { currentTime: 3 } });
+  for (const k of [0, 1]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  await flush();
+  // WebKit pauses a muted video as its page is hidden, and plays it again as it shows.
+  const setHidden = async (hidden) => {
+    if (hidden) video.pause();
+    else video.play();
+    doc.hidden = hidden;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+  };
+  await setHidden(true);
+  assert.equal(video.paused, false, "plays on");
+  video.pause(); // the user, with the keyboard's media key
+  await flush();
+  await setHidden(false);
+  assert.equal(video.paused, true, "still paused back in the tab");
+  video.play();
+  await flush();
+  video.dataset.musiclessUserMuted = "1";
+  await setHidden(true);
+  assert.equal(video.paused, true, "one the user muted is left to Safari");
+});
+
+test("in Safari, a tab asleep before it was hidden lets go of the sound too", async () => {
+  const doc = { hidden: false };
+  const { session, video, engine, env, advance } = sessionSandbox({ safari: true, document: doc, video: { currentTime: 3 } });
+  for (const k of [0, 1]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  await flush();
+  video.pause();
+  await flush();
+  session.tick();
+  advance(31000);
+  session.tick();
+  assert.equal(session.asleep, true);
+  assert.equal(env.releases ?? 0, 0, "nothing is let go of while the page is in front");
+  doc.hidden = true;
+  session.tick();
+  assert.equal(env.releases, 1);
+});
+
+test("in Safari, a tab whose video plays its original sound lets go of ours when it is hidden", () => {
+  const doc = { hidden: false };
+  const { session, env } = sessionSandbox({ safari: true, document: doc });
+  session.turnOff();
+  session.tick();
+  assert.equal(env.releases ?? 0, 0, "nothing is let go of while the page is in front");
+  doc.hidden = true;
+  session.tick();
+  assert.equal(env.releases, 1);
+});
+
+test("in Safari, a frozen AudioContext clock restarts at 1x and 0.5x without false positives, and fails closed past the retry cap", async () => {
   for (const rate of [1, 0.5]) {
     const { session, video, graph, engine, env, advance } = sessionSandbox({
       safari: true,
@@ -614,23 +760,68 @@ test("in Safari, a frozen AudioContext clock refreshes at 1x and 0.5x without fa
     assert.equal(env.refreshed ?? 0, 0, `no false refresh on rapid ticks (${rate}x)`);
 
     // Sustained 1 s with AudioContext.currentTime stuck at 0 while video plays
-    // (including intervening drift resyncs) refreshes the context.
+    // (including intervening drift resyncs) restarts the context, with the
+    // video paused meanwhile.
     for (let i = 0; i < 4; i++) {
       advance(250);
       video.currentTime += 0.25 * rate;
       session.tick();
     }
-    assert.equal(env.refreshed, 1, `refreshed frozen Safari AudioContext at ${rate}x`);
-    assert.equal(session.anchor.context, graph.ctx, "anchor re-created on the fresh context");
+    assert.deepEqual(env.restarts, [false], `restarted the frozen AudioContext at ${rate}x`);
+    assert.equal(video.paused, true, "nothing plays while it restarts");
+    assert.notEqual(session.status, "blocked", "and the user is not asked for a click");
+    await flush();
+    assert.equal(video.paused, false, "the video goes on");
+    assert.equal(env.refreshed ?? 0, 0, "on the same context");
 
-    // If recreated contexts remain frozen, refresh at most MAX_CTX_REFRESHES then fail closed.
+    // If it remains frozen, a fresh context is tried once, then it fails closed.
     for (let i = 0; i < 12 && !session.failure; i++) {
       advance(250);
-      video.currentTime += 0.25 * rate;
+      if (!video.paused) video.currentTime += 0.25 * rate;
       session.tick();
+      await flush();
+      if (env.restarts.length === 2 && session.anchor) assert.equal(session.anchor.context, graph.ctx, "anchor on the fresh context");
     }
-    assert.equal(env.refreshed, 2, `capped Safari AudioContext refreshes at ${rate}x`);
+    assert.deepEqual(env.restarts, [false, true], `capped the restarts at ${rate}x`);
     assert.equal(session.failure?.reason, "audio", `failed closed after persistent frozen clock at ${rate}x`);
+  }
+});
+
+test("in Safari, a video near the end of its audio takes a short chunk, plays it to its cut, and keeps asking for the whole one", async () => {
+  const { session, video, engine, advance } = sessionSandbox({ safari: true, video: { currentTime: 3 } });
+  const second = grid.chunkStart(1);
+  const deliver = (message) => engine.deliver({ ...message, streamId: session.workerId });
+  deliver(chunk(0));
+  assert.equal(engine.wants().at(-1).short, false, "chunk 1 has time to load in full");
+  const at = (time) => { video.currentTime = time; advance(250); session.tick(); };
+  at(second - 3.5);
+  assert.equal(engine.wants().at(-1).short, true);
+  deliver({ ...chunk(1), short: true, cut: second + 9 });
+  assert.equal(engine.wants().at(-1).short, false);
+  assert.equal(engine.wants().at(-1).chunks[0].k, 1, "still wanted in full");
+  at(second + 1);
+  assert.equal(session.intent.held, false);
+  at(second + 8.75);
+  await flush();
+  assert.equal(video.paused, true, "held before the silence past the cut");
+  advance(250);
+  session.tick();
+  assert.equal(engine.wants().at(-1).short, true, "held there, it goes on asking for the part that is there");
+  deliver(chunk(1));
+  await flush();
+  assert.equal(video.paused, false, "the whole chunk plays on");
+  assert.notEqual(engine.wants().at(-1).chunks[0].k, 1);
+});
+
+test("in Safari, a held video takes a short chunk only once the whole window had time to load; elsewhere never", () => {
+  for (const safari of [true, false]) {
+    const { session, engine, advance } = sessionSandbox({ safari, video: { currentTime: 3 } });
+    session.tick();
+    assert.equal(session.intent.held, true);
+    assert.equal(engine.wants().some((want) => want.short), false);
+    advance(2100);
+    session.tick();
+    assert.equal(engine.wants().at(-1).short, safari);
   }
 });
 

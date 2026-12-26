@@ -7,21 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-11-30
+## [1.2.0] - 2026-12-23
 
 ### Added
 
-- Safari Web Extension for macOS, iOS (iPhone), and iPadOS (Safari 26+),
-  packaged as a universal Xcode app in `safari/` with English and Arabic
-  onboarding UI and `scripts/package-safari.sh` staging.
+- Musicless for Safari on Mac, iPhone and iPad, as an app for macOS, iOS and
+  iPadOS in English and Arabic. iPhone and iPad need version 26.2 or later.
+- Setup in Safari takes one switch in Safari Settings and one tap in Safari,
+  which asks for YouTube in a single prompt (Always Allow). The app guides the
+  first step, and the Musicless page comes forward in Safari until setup is
+  done. Started from a video’s button, it ends with Back to the video, which
+  returns to where the video was.
+- In Safari, a YouTube link opened from another app runs in Enhanced Security
+  mode, where Musicless is too slow. After a few seconds, Musicless reloads the
+  page, which leaves that mode.
+- In Safari, when you allow Musicless from Safari’s own menu while a video
+  plays, the player says that Musicless is on and offers Reload page.
 
 ### Fixed
 
-- On mobile YouTube (`m.youtube.com`), recovery dialogs now mount in the root
-  stacking context above YouTube's touch overlays so taps always reach the
-  dialog buttons.
-- Desktop Shorts button placement now falls back cleanly when YouTube omits the
-  `ytd-shorts-player-controls` wrapper.
+- On phones, the buttons in the recovery dialog take taps on YouTube’s mobile
+  site and in YouTube players embedded in other sites. In embedded players, the
+  dialog and the “Removing music” note also show above YouTube’s start screen
+  and controls.
+- In the preview that plays when you hover over a video on YouTube, the
+  Musicless button no longer sits behind the captions button.
+- After you click the Musicless button, Space pauses the video again instead of
+  switching the music.
+- On desktop Shorts, the Musicless button finds its place when YouTube leaves
+  out its usual player controls.
 
 ## [1.1.3] - 2026-11-24
 

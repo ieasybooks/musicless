@@ -19,17 +19,17 @@ function returning(videos) {
     chrome: { runtime: { onMessage: { addListener: (handler) => { receive = handler; } } } },
     setTimeout: (fn) => scheduled.push(fn),
   }, { expose: ["controllers"] });
-  for (const video of videos) controllers.set(video, { video, session: { failure: null, attached: false } });
+  for (const video of videos) controllers.set(video, { video, session: { failure: null, attached: false }, button: { leftAt: 42.3 } });
   receive({ type: "reload" }, {}, (reply) => events.push(["reply", reply]));
   return { events, scheduled };
 }
 
-const video = (visible = true) => ({
-  currentTime: 75.6, muted: true,
+const video = (visible = true, currentTime = 75.6) => ({
+  currentTime, muted: true,
   getBoundingClientRect: () => ({ width: visible ? 640 : 0, height: visible ? 360 : 0 }),
 });
 
-test("Back queues a position-preserving reload before missed capture is discovered on a muted video", () => {
+test("returning queues a position-preserving reload before missed capture is discovered on a muted video", () => {
   const { events, scheduled } = returning([video()]);
   assert.equal(scheduled.length, 1);
   assert.deepEqual(events, [["reply", true]], "the acknowledgment reaches setup before navigation");
@@ -37,7 +37,13 @@ test("Back queues a position-preserving reload before missed capture is discover
   assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=75s"]);
 });
 
-test("Back ignores hidden players and does not claim a reload when no visible video remains", () => {
+test("returning to a video that YouTube emptied in its hidden tab reloads where it was when setup opened", () => {
+  const { events, scheduled } = returning([video(true, 0)]);
+  scheduled[0]();
+  assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=42s"]);
+});
+
+test("returning ignores hidden players and does not claim a reload when no visible video remains", () => {
   for (const videos of [[], [video(false)]]) {
     const { events, scheduled } = returning(videos);
     assert.deepEqual(events, [["reply", false]]);
@@ -65,45 +71,91 @@ test("setup remembers the requesting frame and document as well as its tab", asy
   assert.deepEqual(stored, { videoTab: { id: 7, frameId: 12, documentId: "source-document" } });
 });
 
+// The welcome page opened from a video's button: tab 7, frame 12, document "doc-1".
+async function fromVideo(base) {
+  const handlers = {}, elements = new Map(), sent = [], activated = [], forgotten = [], closed = [];
+  let reachable = true, open = true;
+  const el = (id) => ({
+    id, hidden: false, textContent: "", href: "", classList: { toggle() {} },
+    removeAttribute() {}, focus() {},
+    addEventListener(type, fn) { if (type === "click") handlers[id] = fn; },
+  });
+  const document = {
+    documentElement: { classList: { add() {} } },
+    getElementById: (id) => elements.get(id) ?? elements.set(id, el(id)).get(id),
+    querySelector: () => el("q"),
+    querySelectorAll: () => [],
+  };
+  load("welcome.js", {
+    document,
+    localizePage() {}, localizeWithGlyph() {}, t: (k) => k,
+    IN_SAFARI: base.startsWith("safari-web-extension:"),
+    hasSiteAccess: async () => true, requestSiteAccess: async () => true, onSiteAccessChanged() {},
+    loadSettings: async () => ({ consented: false, autoStart: true }),
+    onSettingsChanged() {},
+    chrome: {
+      runtime: { getURL: (file) => base + file },
+      storage: {
+        sync: { set: async () => {} },
+        session: { get: async () => ({ videoTab: { id: 7, frameId: 12, documentId: "doc-1" } }), remove: async (key) => { forgotten.push(key); } },
+        onChanged: { addListener() {} },
+      },
+      tabs: {
+        get: async () => ({ id: 7 }),
+        update: async (id) => {
+          if (!open) throw new Error("no such tab");
+          activated.push(id);
+          return { id, windowId: 1 };
+        },
+        getCurrent: async () => ({ id: 99 }),
+        remove: async (id) => { closed.push(id); },
+        sendMessage: async (tabId, message, options) => {
+          sent.push({ tabId, message: plain(message), options: plain(options) });
+          if (!reachable) throw new Error("no such document");
+          return true;
+        },
+      },
+    },
+  });
+  await flush();
+  return {
+    handlers, elements, sent, activated, forgotten, closed,
+    moveOn: () => { reachable = false; }, closeTab: () => { reachable = open = false; },
+  };
+}
+
+test("setup opened from a video returns to its tab, whatever that shows now, and closes", async () => {
+  for (const base of ["chrome-extension://test/", "safari-web-extension://test/"]) {
+    const page = await fromVideo(base);
+    await page.handlers.accept();
+    assert.deepEqual(page.activated, [], "turning Musicless on stays on the page, which says what to expect");
+    assert.equal(page.elements.get("back").hidden, false);
+    await page.handlers.back();
+    assert.deepEqual(page.activated, [7], base);
+    assert.deepEqual(page.closed, [99]);
+
+    const moved = await fromVideo(base);
+    moved.moveOn();
+    await moved.handlers.back();
+    assert.deepEqual(moved.activated, [7], "the tab was loaded again, or shows another page");
+    assert.deepEqual(moved.closed, [99]);
+
+    const gone = await fromVideo(base);
+    gone.closeTab();
+    await gone.handlers.back();
+    assert.deepEqual(gone.forgotten, ["videoTab"], "the way back is no longer offered");
+    assert.deepEqual(gone.closed, [], "and setup stays, to offer YouTube");
+  }
+});
+
 test("welcome Back sends only documentId on Safari and both frameId and documentId elsewhere", async () => {
   for (const [base, expected] of [
     ["chrome-extension://test/", { frameId: 12, documentId: "doc-1" }],
     ["safari-web-extension://test/", { documentId: "doc-1" }],
   ]) {
-    const sent = [];
-    const clickHandlers = {};
-    const el = (id) => ({
-      id, hidden: false, textContent: "", href: "", classList: { toggle() {} },
-      removeAttribute() {}, focus() {},
-      addEventListener(type, fn) { if (type === "click") clickHandlers[id] = fn; },
-    });
-    const elements = new Map();
-    const document = {
-      getElementById: (id) => elements.get(id) ?? elements.set(id, el(id)).get(id),
-      querySelector: () => el("q"),
-    };
-    load("welcome.js", {
-      document,
-      location: { href: "" },
-      localizePage() {}, localizeWithGlyph() {}, t: (k) => k,
-      loadSettings: async () => ({ consented: true, autoStart: true }),
-      onSettingsChanged() {},
-      chrome: {
-        runtime: { getURL: (file) => base + file },
-        storage: {
-          session: { get: async () => ({ videoTab: { id: 7, frameId: 12, documentId: "doc-1" } }), remove() {} },
-          onChanged: { addListener() {} },
-        },
-        tabs: {
-          get: async () => ({ id: 7 }),
-          update: async () => ({ id: 7, windowId: 1 }),
-          getCurrent: async () => null,
-          sendMessage: async (tabId, message, options) => { sent.push({ tabId, message: plain(message), options: plain(options) }); },
-        },
-      },
-    });
-    await flush();
-    await clickHandlers.back();
-    assert.deepEqual(sent, [{ tabId: 7, message: { type: "reload" }, options: expected }], base);
+    const page = await fromVideo(base);
+    await page.handlers.back();
+    assert.deepEqual(page.sent, [{ tabId: 7, message: { type: "reload" }, options: expected }], base);
+    assert.deepEqual(page.activated, [7]);
   }
 });

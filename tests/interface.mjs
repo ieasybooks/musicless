@@ -14,7 +14,9 @@ import { serve } from "./serve.mjs";
 const report = new Report(process.env.REPORT ?? "interface");
 const server = await serve(process.argv[2] ?? `${WORK}/media`, Number(process.env.PORT ?? 0));
 const origin = `http://127.0.0.1:${server.address().port}`;
-const playerURL = `${origin}/player.html?media=${process.env.MEDIA_SET ?? "synth"}&variant=webm-opus&muted=1&autoplay=1`;
+// Starting at once, the player could append cached audio on a reload before the
+// content script says that Musicless is on; YouTube's player takes far longer.
+const playerURL = `${origin}/player.html?media=${process.env.MEDIA_SET ?? "synth"}&variant=webm-opus&muted=1&autoplay=1&start=300`;
 const { browser, extensionId } = await launch({ consented: false });
 
 async function step(name, fn) {
@@ -192,6 +194,29 @@ try {
     }));
     assert(state.recoveryVisible && state.focusedAction === "retry" && !state.buttonHovered && state.tooltipHidden);
     return state;
+  });
+
+  await step("Space after a mouse click on the toggle or the dialog goes to the page, not to the toggle", async () => {
+    await playerUI(page);
+    await page.evaluate(() => {
+      const { control, session } = window.ui;
+      window.ui.toggles = window.ui.originals = window.ui.spaces = 0;
+      session.toggle = () => { window.ui.toggles++; };
+      session.turnOff = () => { window.ui.originals++; session.failure = null; control.render(); };
+      document.addEventListener("keydown", () => { window.ui.spaces++; });
+    });
+    const counts = () => page.evaluate(() => [window.ui.toggles, window.ui.originals, window.ui.spaces]);
+    await page.click(".musicless-btn");
+    await page.keyboard.press(" ");
+    assert.deepEqual(await counts(), [1, 0, 1]);
+    await page.evaluate(() => { window.ui.session.failure = window.ui.createFailure("slow"); window.ui.control.render(); });
+    await page.click('.musicless-dialog__action[data-action="original"]');
+    await page.keyboard.press(" ");
+    assert.deepEqual(await counts(), [1, 1, 2]);
+    // Reached with the keyboard, the toggle still takes Space.
+    await page.focus(".musicless-btn");
+    await page.keyboard.press(" ");
+    assert.deepEqual(await counts(), [2, 1, 2]);
   });
 
   for (const [id, direction, side, top] of [
@@ -390,27 +415,29 @@ try {
     assert(await page.evaluate(() => window.ui.played && window.ui.liked));
   });
 
-  await step("the recovery dialog floats above the mobile watch touch overlay, takes taps, and hides when scrolled offscreen", async () => {
+  // The touch overlay is inside the watch page's container, and after an embed's.
+  for (const [name, id, overlay] of [
+    ["watch", "player-container-id", '<ytm-watch-player-controls style="position:absolute;inset:0;z-index:5"><div class="player-controls-top"></div></ytm-watch-player-controls>'],
+    ["embed", "player", '<div id="player-controls" style="position:fixed;inset:0"><div class="player-controls-top-right"></div></div>'],
+  ]) await step(`the recovery dialog floats above the mobile ${name} touch overlay, takes taps, and hides when scrolled offscreen`, async () => {
     await playerUI(page);
-    await page.evaluate(() => {
+    await page.evaluate((name, id, overlay) => {
       const { control, session, host } = window.ui;
       const container = document.createElement("div");
-      container.id = "player-container-id";
+      container.id = id;
       container.style.cssText = "position:relative;width:640px;height:360px";
       host.id = "movie_player";
       host.style.zIndex = "0";
       host.replaceWith(container);
       container.append(host);
-      const overlay = document.createElement("ytm-watch-player-controls");
-      overlay.style.cssText = "position:absolute;inset:0;z-index:5";
-      overlay.innerHTML = '<div class="player-controls-top"></div>';
-      container.append(overlay);
+      control.video.style.cssText = "position:absolute;top:-360px"; // where YouTube keeps it until it starts
+      container.insertAdjacentHTML(name === "embed" ? "afterend" : "beforeend", overlay);
       session.status = "failed";
       session.failure = window.ui.createFailure("slow");
       session.retry = () => { window.ui.retried = true; };
       control.position(host);
       control.render();
-    });
+    }, name, id, overlay);
     const mounted = await page.evaluate(() => ({
       dialogParent: document.querySelector(".musicless-dialog")?.parentElement === document.body,
       scrimParent: document.querySelector(".musicless-scrim")?.parentElement === document.body,
@@ -421,23 +448,23 @@ try {
     await page.click('.musicless-dialog__action[data-action="retry"]');
     assert(await page.evaluate(() => window.ui.retried === true));
     // Scrolling the failed mobile player out of view hides its floating dialog and scrim.
-    const hiddenOffscreen = await page.evaluate(() => {
-      const container = document.querySelector("#player-container-id");
+    const hiddenOffscreen = await page.evaluate((id) => {
+      const container = document.getElementById(id);
       container.style.marginTop = "2000px";
       window.ui.control.positionPanel();
       return {
         dialog: document.querySelector(".musicless-dialog").style.visibility,
         scrim: document.querySelector(".musicless-scrim").style.visibility,
       };
-    });
+    }, id);
     assert.deepEqual(hiddenOffscreen, { dialog: "hidden", scrim: "hidden" });
     // Transitioning an open mobile dialog to generic float() removes the scrim completely.
-    const scrimAfterFloat = await page.evaluate(() => {
-      const container = document.querySelector("#player-container-id");
+    const scrimAfterFloat = await page.evaluate((id) => {
+      const container = document.getElementById(id);
       container.style.marginTop = "0";
       window.ui.control.float();
       return document.querySelector(".musicless-scrim");
-    });
+    }, id);
     assert.equal(scrimAfterFloat, null);
   });
 

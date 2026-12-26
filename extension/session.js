@@ -11,11 +11,12 @@
 // Until the user turns Musicless on (settings.consented), a session only shows
 // "setup": it reads no audio and leaves the video alone.
 
-import { IN_SAFARI, isMuted, originalGain, refreshSafariAudio, releaseRoute, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
+import { IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
 import { chunkIndex, chunkStart, OVERLAP_SAMPLES, RATE } from "./grid.js";
 import { createFailure } from "./failures.js";
 import { reloadPage } from "./navigation.js";
 import { PlaybackIntent } from "./playback-intent.js";
+import { scriptsRunSlowly } from "./script-speed.js";
 import { StretchedPlayback } from "./stretch.js";
 
 const AHEAD = 6; // chunks kept ready ahead of the playhead
@@ -25,10 +26,18 @@ const DRIFT_LIMIT = 0.045; // re-anchor at once beyond this
 const DRIFT_STEADY = 0.015; // or when every reading of the last 2 s is this far off the same way
 const DRIFT_SAMPLES = 8;
 const HOLD_LIMIT_MS = 30000;
+const GUARDED_MS = 4000; // Safari: still no audio this long into a hold, check for Enhanced Security mode
+const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not come: offer the button
 const UNKNOWN_SOURCE_MS = 2000;
 const STALL_MS = 400; // playing, but the clock has not moved for this long
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
-const MAX_CTX_REFRESHES = 2; // fail closed if recreated contexts stay frozen
+const MAX_AUDIO_RESTARTS = 2; // fail closed if restarted contexts stay frozen
+// Safari's ManagedMediaSource lets the player load up to 30 s ahead, then not
+// again until less than 10 s is left: less than a whole window. A video held for
+// the rest of one would never get it, so near the end of the audio it has, the
+// worker may make a chunk from the part that is there (tab-worker.js).
+const SHORT_LEAD = 4;
+const SHORT_HOLD_MS = 2000; // a video that is held gets this long to load the whole window
 // Paused, ended or muted this long: let the engine go. Shorter on Safari,
 // where each tab owns a dedicated model worker (~250-340 MiB).
 const SLEEP_MS = IN_SAFARI ? 30 * 1000 : 2 * 60 * 1000;
@@ -36,6 +45,9 @@ const HIDDEN_SLEEP_MS = 5 * 1000;
 const AUDIO_START_MS = 3000; // after the user's click, the sound starts well within this
 const FADE_SECONDS = 0.004; // time constant of the fade when playback stops
 const OVERLAP_SECONDS = OVERLAP_SAMPLES / RATE;
+// Added to a page that was already open (allowed on its site from Safari's own
+// menu, say) rather than as it loaded: its videos' audio went by unseen.
+const ADDED_LATE = document.readyState !== "loading";
 // Time-stretched audio (speeds other than 1) is made this far ahead of the
 // context's clock: timers run at least once a second even in background tabs.
 const STRETCH_AHEAD = 2.5;
@@ -92,7 +104,9 @@ export class Session {
     this.lastClock = -1;
     this.lastClockChange = 0;
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
-    this.ctxRefreshes = 0;
+    this.audioRestarts = 0;
+    this.restarting = false; // its frozen AudioContext is being restarted
+    this.leavingGuarded = null; // when a reload out of Enhanced Security mode was asked for
     this.ticks = 0;
     this.stats = { holds: 0, resyncs: 0, made: 0, timings: [], drift: [], firstAudioMs: null };
     this.events = [];
@@ -133,6 +147,13 @@ export class Session {
     });
     on("abort", () => this.stopAll());
     on("encrypted", () => this.fail("protected"));
+    // Safari pauses a muted video when its page is hidden, and plays it again
+    // when the page shows, even if the user paused it in between. One that only
+    // Musicless mutes can be heard, so it does what the user wants instead.
+    this.onVisibility = () => {
+      if (video.dataset.musiclessNativeSilence === "1" && !isMuted(video) && video.volume > 0) this.intent.restore();
+    };
+    if (IN_SAFARI) document.addEventListener("visibilitychange", this.onVisibility);
     capture.watch(this);
     this.timer = setInterval(() => this.tick(), TICK_MS);
     this.checkSource();
@@ -171,6 +192,12 @@ export class Session {
   }
 
   retry() {
+    if (this.failure?.reason === "guarded") {
+      // The whole tab is in that mode, also around an embedded player: the
+      // background page loads all of it again.
+      chrome.runtime.sendMessage({ type: "leave-enhanced-security", asked: true }).catch(() => {});
+      return;
+    }
     if (this.failure?.action === "reload") {
       reloadPage(this.video.currentTime);
       return;
@@ -198,6 +225,7 @@ export class Session {
     this.disposed = true;
     clearInterval(this.timer);
     for (const [type, handler] of this.listeners) this.video.removeEventListener(type, handler);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.capture.unwatch(this);
     this.stopProcessing();
     releaseRoute(this.video);
@@ -232,7 +260,7 @@ export class Session {
     this.holdStarted = performance.now(); // a hold carried over from before gets a fresh deadline
     this.blockedClick = null;
     this.engineLosses = 0;
-    this.ctxRefreshes = 0;
+    this.audioRestarts = 0;
     const url = this.sourceUrl;
     this.stats.started = performance.now();
     if (!url || !this.settings.consented) return; // nothing loaded yet, or nothing may be read yet
@@ -281,6 +309,7 @@ export class Session {
     this.idleSince = null;
     if (this.intent.held) this.holdStarted = performance.now();
     this.requested = null; // forces a fresh request list
+    for (const [k, { short }] of this.chunks) if (short) this.chunks.delete(k);
     this.unchecked = new Set(this.chunks.keys());
     this.workerId = this.engine.attach(this);
     this.capture.subscribe(this.streamId, this);
@@ -371,7 +400,7 @@ export class Session {
     const buffer = ctx.createBuffer(2, message.left.length, RATE);
     buffer.copyToChannel(message.left, 0);
     buffer.copyToChannel(message.right, 1);
-    this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print });
+    this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print, short: !!message.short });
     this.unchecked.delete(message.k);
     this.stats.made++;
     if (DEBUG) {
@@ -531,6 +560,27 @@ export class Session {
     this.intent.hold();
   }
 
+  // Safari: the background page loads the page again, once per tab (background.js).
+  leaveGuarded() {
+    this.leavingGuarded = performance.now();
+    this.trace({ e: "guarded" });
+    chrome.runtime.sendMessage({ type: "leave-enhanced-security" }).catch(() => false).then((reloading) => {
+      if (!reloading && !this.stats.made) this.fail("guarded");
+    });
+  }
+
+  // Safari: the video waits while its frozen AudioContext starts again.
+  restartAudio() {
+    this.ctxClock = null;
+    this.restarting = true;
+    this.hold();
+    this.update();
+    restartSafariAudio({ fresh: this.audioRestarts > 1 }).then(() => {
+      this.restarting = false;
+      this.tick();
+    });
+  }
+
   bufferedAhead() {
     const time = this.video.currentTime;
     let k = chunkIndex(time);
@@ -548,6 +598,7 @@ export class Session {
     }
     if (!this.on || !this.settings.consented || this.failure) {
       if ((!this.on || !this.settings.consented) && this.intent.held) this.intent.release();
+      if (document.hidden) releaseSafariAudio(this.video); // iOS may suspend the page from here on
       this.update();
       return;
     }
@@ -562,7 +613,7 @@ export class Session {
       } else if (this.intent.wantsPlay && !video.ended && audible && (video.readyState >= 3 || this.intent.held)) {
         this.hold();
       }
-      if (this.unknownSince && performance.now() - this.unknownSince > UNKNOWN_SOURCE_MS) this.fail("uncaptured");
+      if (this.unknownSince && performance.now() - this.unknownSince > UNKNOWN_SOURCE_MS) this.fail(ADDED_LATE ? "missed" : "uncaptured");
       this.update();
       return;
     }
@@ -572,6 +623,7 @@ export class Session {
         this.asleep = false;
       } else if (!audible || video.ended || this.asleep) {
         if (this.intent.held && (!this.asleep || !audible || video.ended)) this.intent.release();
+        if (document.hidden && this.asleep) releaseSafariAudio(video); // asleep before it was hidden
         this.update();
         return;
       }
@@ -583,6 +635,7 @@ export class Session {
       if (performance.now() - this.idleSince > limit && (!this.intent.held || hiddenBlocked)) {
         this.detach();
         this.asleep = true;
+        if (document.hidden) releaseSafariAudio(video); // iOS may suspend the page from here on
         this.update();
         return;
       }
@@ -608,23 +661,29 @@ export class Session {
     // Ask for the current chunk first (from the playhead), then the ones ahead.
     const want = [];
     for (let i = k; i <= Math.min(k + AHEAD, last); i++) {
-      if (!this.chunks.has(i)) want.push({ k: i, from: i === k ? Math.max(0, time - 0.25) : chunkStart(i) });
+      const chunk = this.chunks.get(i);
+      if (!chunk || chunk.short) want.push({ k: i, from: i === k ? Math.max(0, time - 0.25) : chunkStart(i) });
     }
     const playing = this.intent.wantsPlay && !video.ended;
+    // Where the audio made so far ends. Near it, a video that is held there goes
+    // on asking for the part that is there; held elsewhere, it waits first.
+    const end = want.length ? this.chunks.get(want[0].k)?.cut ?? chunkStart(want[0].k) : Infinity;
+    const short = IN_SAFARI && playing && ((time < end && time > end - SHORT_LEAD) ||
+      (this.intent.held && performance.now() - this.holdStarted > SHORT_HOLD_MS));
     const key = want.map((w) => w.k).join();
     const asked = this.requested;
-    if (!asked || forget.length || key !== asked.key || playing !== asked.playing || !Object.is(video.duration, asked.duration) ||
+    if (!asked || forget.length || key !== asked.key || playing !== asked.playing || short !== asked.short || !Object.is(video.duration, asked.duration) ||
         Math.abs(time - asked.time) > 30) {
-      this.requested = { key, playing, time, duration: video.duration };
-      const have = [...this.chunks].map(([i, { cut, print }]) => ({ k: i, cut, print }));
-      this.engine.post({ type: "want", streamId: this.workerId, chunks: want, forget, have, duration: video.duration, playing, position: time });
+      this.requested = { key, playing, short, time, duration: video.duration };
+      const have = [...this.chunks].filter(([, chunk]) => !chunk.short).map(([i, { cut, print }]) => ({ k: i, cut, print }));
+      this.engine.post({ type: "want", streamId: this.workerId, chunks: want, forget, have, duration: video.duration, playing, short, position: time });
     }
 
     // Hold the video rather than play music while the audio it needs is missing,
     // or while the browser keeps the audio from playing (until a click).
     // A held video waits for a few seconds of audio, not to be held again at once.
     if (IN_SAFARI && this.graph.ctx.state === "closed") this.graph = routeElement(video);
-    const blocked = this.graph.ctx.state !== "running";
+    const blocked = this.graph.ctx.state !== "running" || this.restarting;
     // Still no sound after the user's click (an audio device that stays gone,
     // a browser that refuses): fail closed, so the panel offers a way out.
     if (!blocked) this.blockedClick = null;
@@ -633,7 +692,8 @@ export class Session {
       return;
     }
     const lead = this.intent.held ? 3 : 0.5;
-    const needed = !blocked && this.playable(k, time) &&
+    const here = this.chunks.get(k);
+    const needed = !blocked && this.playable(k, time) && !(here.short && time > here.cut - lead) &&
       (k >= last || time < chunkStart(k + 1) - lead || this.playable(k + 1, chunkStart(k + 1)));
     if (needed || !playing || !audible) {
       if (this.intent.held) this.intent.release();
@@ -642,7 +702,17 @@ export class Session {
       this.hold();
     }
     if (blocked) this.holdStarted = performance.now(); // waiting for the user, not for Musicless
-    if (this.intent.held && performance.now() - this.holdStarted > HOLD_LIMIT_MS) {
+    // Safari opens a link from another app in Enhanced Security mode, where
+    // Musicless is far too slow to make any audio (script-speed.js). A page
+    // loaded again leaves that mode, so ask for that at once rather than wait
+    // the whole time; when it will not come, offer it as Reload page.
+    const waited = this.intent.held ? performance.now() - this.holdStarted : 0;
+    if (IN_SAFARI && !this.stats.made && waited > GUARDED_MS && scriptsRunSlowly()) {
+      if (this.leavingGuarded === null) this.leaveGuarded();
+      else if (performance.now() - this.leavingGuarded > LEAVE_GUARDED_MS) this.fail("guarded");
+      if (this.failure) return;
+    }
+    if (waited > HOLD_LIMIT_MS) {
       this.fail("slow");
       return;
     }
@@ -667,18 +737,15 @@ export class Session {
         if (IN_SAFARI && this.sources.size && this.graph.ctx.state === "running") {
           const ctxTime = this.graph.ctx.currentTime;
           if (!this.ctxClock || this.ctxClock.context !== this.graph.ctx || this.ctxClock.time !== ctxTime) {
-            if (this.ctxClock?.context === this.graph.ctx && ctxTime > this.ctxClock.time) this.ctxRefreshes = 0;
+            if (this.ctxClock?.context === this.graph.ctx && ctxTime > this.ctxClock.time) this.audioRestarts = 0;
             this.ctxClock = { context: this.graph.ctx, time: ctxTime, at: now, media: video.currentTime };
           } else if (now - this.ctxClock.at >= FROZEN_CTX_MS && video.currentTime > this.ctxClock.media + 0.25) {
-            if (this.ctxRefreshes >= MAX_CTX_REFRESHES) {
+            if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
               this.fail("audio", "the audio clock stopped");
               return;
             }
-            this.ctxRefreshes++;
-            this.ctxClock = null;
-            refreshSafariAudio();
-            this.resync();
-            this.update();
+            this.audioRestarts++;
+            this.restartAudio();
             return;
           }
         }
@@ -721,7 +788,7 @@ export class Session {
     const ctx = this.graph?.ctx;
     const { ended, volume } = this.video;
     const muted = isMuted(this.video);
-    if (ctx && ctx.state !== "running" && this.intent.wantsPlay && !ended && !muted && volume > 0) return "blocked";
+    if (ctx && ctx.state !== "running" && !this.restarting && this.intent.wantsPlay && !ended && !muted && volume > 0) return "blocked";
     if (this.intent.held) return this.stats.made ? "buffering" : "starting";
     return "on";
   }

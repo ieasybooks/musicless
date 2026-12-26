@@ -177,6 +177,7 @@ export class Button {
     this.workingSince = null;
     this.source = null; // the video (its source URL) the first wait belongs to
     this.played = false; // its music has been removed at least once
+    this.leftAt = 0; // where the video was when its button opened setup
     this.host = null;
     this.marked = null; // [player, class]: YouTube's spinner shown for our wait, or hidden under the play button
     this.unseen = null; // YouTube's spinner, if it did not show when marked: ours is drawn instead
@@ -184,10 +185,14 @@ export class Button {
     this.el = setLanguage(html("button", { type: "button", className: "musicless-btn" }, glyph()));
     keepPointer(this.el);
     keepKeys(this.el);
+    // A mouse click does not take the keyboard: Space still pauses the video.
+    this.el.addEventListener("mousedown", (event) => event.preventDefault());
     this.el.addEventListener("click", trusted(() => {
       const status = this.session.status;
-      if (status === "setup") openWelcome();
-      else if (this.session.failure) this.openRecovery({ focus: true });
+      if (status === "setup") {
+        this.leftAt = this.video.currentTime;
+        openWelcome();
+      } else if (this.session.failure) this.openRecovery({ focus: true });
       else if (status === "blocked") {
         // What the tooltip says, "Restore original sound"; the click also lets
         // the page play sound, so the music is heard. The play button in the
@@ -420,8 +425,8 @@ export class Button {
   action(name, handler) {
     const button = html("button", { type: "button", className: "musicless-dialog__action" });
     button.dataset.action = name;
-    button.addEventListener("click", trusted(() => {
-      if (shown(this.el)) this.el.focus();
+    button.addEventListener("click", trusted((event) => {
+      if (event.detail === 0 && shown(this.el)) this.el.focus(); // chosen with the keyboard
       handler();
     }));
     return button;
@@ -460,9 +465,9 @@ export class Button {
   }
 
   // The dialog sits in the middle of the player. A player too small to hold
-  // the button — or mobile YouTube watch/Shorts, where sibling touch overlays
-  // and capture handlers sit above the player — floats it on document.body (or
-  // the fullscreen element) in the root stacking context instead.
+  // the button — or mobile YouTube (watch, Shorts, embeds), where sibling touch
+  // overlays and capture handlers sit above the player — floats it on
+  // document.body (or the fullscreen element) in the root stacking context instead.
   positionPanel() {
     if (this.recovery.hidden) return;
     const focused = this.recovery.contains(document.activeElement) ? document.activeElement : null;
@@ -497,7 +502,8 @@ export class Button {
     if (!mobile) this.scrim.style.cssText = "";
     this.recovery.classList.add("musicless-dialog--floating");
     this.follow(true);
-    const rect = this.video.getBoundingClientRect();
+    // The player, if there is one: YouTube keeps the video above it until it starts.
+    const rect = (this.host ?? this.video).getBoundingClientRect();
     const offscreen = rect.width < 1 || rect.height < 1 ||
       rect.bottom <= 0 || rect.top >= window.innerHeight || rect.right <= 0 || rect.left >= window.innerWidth;
     this.recovery.style.visibility = offscreen ? "hidden" : "";
@@ -522,13 +528,13 @@ export class Button {
 
   mobileContainer() {
     return this.host?.closest("shorts-video") ??
-      (this.host?.id === "movie_player" ? this.host.closest("#player-container-id") : null);
+      (this.host?.id === "movie_player" ? this.host.closest("#player-container-id, #player:has(~ #player-controls)") : null);
   }
 
   overlayHost() {
     const container = this.mobileContainer();
-    // Mobile Watch and Shorts place their touch overlay as a sibling above the
-    // video player. Keep controls inside any fullscreen element, which the
+    // Mobile Watch, Shorts and embeds place their touch overlay as a sibling above
+    // the video player. Keep controls inside any fullscreen element, which the
     // browser draws above the whole page.
     if (container && (!document.fullscreenElement || document.fullscreenElement.contains(container))) {
       if (getComputedStyle(container).position === "static") container.style.position = "relative";
