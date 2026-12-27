@@ -13,6 +13,7 @@
 
 import { setLanguage, t } from "./i18n.js";
 import { CUT, CUT_WIDTH, DOT, NOTE, STRIKE, STRIKE_WIDTH } from "./player-glyph.js";
+import { formatShortcut, getShortcut } from "./shortcut.js";
 
 // Everything below is resolved while the extension is certainly alive (see
 // i18n.js): the "updated" failure shows after it is gone.
@@ -98,7 +99,7 @@ function keepKeys(element, { all = false } = {}) {
     });
   }
 }
-const typing = () => {
+export const typing = () => {
   const active = document.activeElement;
   return !!active && (active.isContentEditable || /^(input|textarea|select)$/i.test(active.tagName));
 };
@@ -184,18 +185,7 @@ export class Button {
     this.el = setLanguage(html("button", { type: "button", className: "musicless-btn" }, glyph()));
     keepPointer(this.el);
     keepKeys(this.el);
-    this.el.addEventListener("click", trusted(() => {
-      const status = this.session.status;
-      if (status === "setup") openWelcome();
-      else if (this.session.failure) this.openRecovery({ focus: true });
-      else if (status === "blocked") {
-        // What the tooltip says, "Restore original sound"; the click also lets
-        // the page play sound, so the music is heard. The play button in the
-        // middle is the way to start the sound with the music removed.
-        this.session.toggle();
-        this.session.turnOff();
-      } else this.session.toggle();
-    }));
+    this.el.addEventListener("click", trusted(() => this.activate()));
     // A play attempt while a failure waits for the user's choice (the dialog
     // was closed) brings the choice back. Our own hold re-pauses the video, so
     // nothing is heard (fail closed); the intent stays "play", so this listens
@@ -226,6 +216,20 @@ export class Button {
     this.render();
   }
 
+  activate() {
+    if (this.retired) return;
+    const status = this.session.status;
+    if (status === "setup") openWelcome();
+    else if (this.session.failure) this.openRecovery({ focus: true });
+    else if (status === "blocked") {
+      // What the tooltip says, "Restore original sound"; the click also lets
+      // the page play sound, so the music is heard. The play button in the
+      // middle is the way to start the sound with the music removed.
+      this.session.toggle();
+      this.session.turnOff();
+    } else this.session.toggle();
+  }
+
   render() {
     if (this.retired) return;
     const session = this.session;
@@ -238,8 +242,10 @@ export class Button {
     const toggle = status !== "setup" && status !== "failed";
     attr(this.el, "aria-pressed", toggle ? String(session.on) : null);
     attr(this.el, "aria-label", toggle ? TEXT.remove : tip);
-    if (this.tip.textContent !== tip) {
-      this.tip.textContent = tip;
+    const shortcut = toggle ? getShortcut() : null;
+    const tipText = shortcut ? `${tip} (${formatShortcut(shortcut)})` : tip;
+    if (this.tip.textContent !== tipText) {
+      this.tip.textContent = tipText;
       this.placeTip();
     }
     // The end of a wait is said once; other statuses say what their row says.

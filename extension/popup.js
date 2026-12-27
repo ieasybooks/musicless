@@ -1,6 +1,7 @@
 // Toolbar popup: one-time consent, then the default for every video the user opens.
 import { localizePage, localizeWithGlyph, t } from "./i18n.js";
 import { loadSettings } from "./settings.js";
+import { formatShortcut, getShortcut, loadShortcut, onShortcutChanged, saveShortcut, shortcutFromEvent } from "./shortcut.js";
 
 const $ = (id) => document.getElementById(id);
 localizePage();
@@ -44,3 +45,58 @@ $("autoStart").addEventListener("change", () => {
   hint();
   chrome.storage.sync.set({ autoStart: $("autoStart").checked });
 });
+
+const shortcutBtn = $("shortcutBtn");
+let recording = false;
+
+function renderShortcut(shortcut) {
+  if (recording) return;
+  shortcutBtn.textContent = formatShortcut(shortcut, t("popup_shortcut_off"));
+  shortcutBtn.dataset.off = shortcut ? "false" : "true";
+  shortcutBtn.dataset.recording = "false";
+}
+
+function stopRecording() {
+  if (!recording) return;
+  recording = false;
+  document.removeEventListener("keydown", onRecordKeydown, true);
+  renderShortcut(getShortcut());
+}
+
+async function onRecordKeydown(event) {
+  if (!recording) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.code === "Escape") {
+    stopRecording();
+    return;
+  }
+  if ((event.code === "Backspace" || event.code === "Delete") &&
+      !event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey) {
+    stopRecording();
+    await saveShortcut(null);
+    renderShortcut(null);
+    return;
+  }
+  const next = shortcutFromEvent(event);
+  if (!next) return;
+  stopRecording();
+  await saveShortcut(next);
+  renderShortcut(next);
+}
+
+shortcutBtn.addEventListener("click", () => {
+  if (recording) {
+    stopRecording();
+    return;
+  }
+  recording = true;
+  shortcutBtn.textContent = t("popup_shortcut_recording");
+  shortcutBtn.dataset.recording = "true";
+  shortcutBtn.dataset.off = "false";
+  document.addEventListener("keydown", onRecordKeydown, true);
+});
+shortcutBtn.addEventListener("blur", stopRecording);
+
+onShortcutChanged(renderShortcut);
+loadShortcut().then(renderShortcut);

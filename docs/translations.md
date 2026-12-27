@@ -83,6 +83,10 @@ Conventions
 | `popup_autostart_label` | Remove music by default | <div dir="rtl">إزالة الموسيقى افتراضيًا</div> | The default for every video the user opens; changing it doesn't change the video already playing. |
 | `popup_default_on` | Music is removed from every video you open.<br>Use {icon} in a video to restore its original sound. | <div dir="rtl">تُزال الموسيقى من كل فيديو تفتحه.<br>اضغط على {icon} في أي فيديو لاستعادة صوته الأصلي.</div> | Helper when the default is on. Preserve {icon}; it becomes the crossed-out note. |
 | `popup_one_video` | Every video you open keeps its original sound.<br>Use {icon} in a video to remove its music. | <div dir="rtl">كل فيديو تفتحه يحتفظ بصوته الأصلي.<br>اضغط على {icon} في أي فيديو لإزالة موسيقاه.</div> | Helper when the default is off. Preserve {icon}; it becomes the plain note. |
+| `popup_shortcut_label` | Video toggle shortcut | <div dir="rtl">اختصار تشغيل وإيقاف المقطع</div> | Label for the keyboard shortcut that toggles Musicless on the active video. |
+| `popup_shortcut_hint` | Toggles Musicless on the current video. Click to change, Backspace to disable. | <div dir="rtl">يشغّل أو يوقف إزالة الموسيقى على الفيديو الحالي. اضغط للتغيير، أو Backspace للتعطيل.</div> | Helper under the video toggle shortcut setting. |
+| `popup_shortcut_recording` | Press keys… | <div dir="rtl">اضغط الاختصار…</div> | Shown on the shortcut button while waiting for a key combination. |
+| `popup_shortcut_off` | Off | <div dir="rtl">معطّل</div> | Shown on the shortcut button when the keyboard shortcut is disabled. |
 | `link_help` | Help | <div dir="rtl">مساعدة</div> | Link to the help (how Musicless works, what to do); reporting a problem is one link further. مساعدة without the article, as Google's menus. |
 | `link_help_url` | https://github.com/ieasybooks/musicless#using-musicless | <div dir="rtl">https://github.com/ieasybooks/musicless/blob/main/docs/help.ar.md</div> | Not translated as text: the address of the help in this language (README's "Using Musicless" in English, docs/help.ar.md in Arabic). |
 | `link_privacy` | Privacy policy | <div dir="rtl">سياسة الخصوصية</div> | The published privacy policy. |

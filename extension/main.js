@@ -5,12 +5,13 @@
 // prepared.
 
 import { IN_FIREFOX, adopt, renewLeashes } from "./audio.js";
-import { Button } from "./button.js";
+import { Button, typing } from "./button.js";
 import { CaptureBus } from "./capture-bus.js";
 import { Engine } from "./engine.js";
 import { DEBUG, Session } from "./session.js";
 import { reloadPage } from "./navigation.js";
 import { loadSettings, onSettingsChanged, settings } from "./settings.js";
+import { loadShortcut, matchesShortcut, onShortcutChanged } from "./shortcut.js";
 
 const capture = new CaptureBus();
 const engine = new Engine();
@@ -157,6 +158,11 @@ function start() {
 
   document.addEventListener("fullscreenchange", refresh, true);
   document.addEventListener("yt-navigate-finish", scheduleRefresh, true);
+  document.addEventListener("keydown", onShortcutKeydown, true);
+  onShortcutChanged(() => {
+    for (const controller of controllers.values()) render(controller);
+  });
+  loadShortcut().catch(() => {});
   let lastUrl = location.href;
   let resizeTimer = null;
   window.addEventListener("resize", () => {
@@ -206,6 +212,43 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (current) setTimeout(() => reloadPage(current.video.currentTime));
   sendResponse(!!current);
 });
+
+function pickActiveController() {
+  const fullscreen = document.fullscreenElement;
+  if (fullscreen) {
+    for (const controller of controllers.values()) {
+      if (controller.video === fullscreen || fullscreen.contains(controller.video)) return controller;
+    }
+  }
+  let best = null;
+  let bestScore = -1;
+  for (const controller of controllers.values()) {
+    const { video, button } = controller;
+    if (!hasBox(video)) continue;
+    const rect = video.getBoundingClientRect();
+    const visible = rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+    if (!visible) continue;
+    const playing = !video.paused ? 1 : 0;
+    const hasButton = button && button.el.style.display !== "none" ? 1 : 0;
+    const area = rect.width * rect.height;
+    const score = playing * 1e12 + hasButton * 1e9 + area;
+    if (score > bestScore) {
+      bestScore = score;
+      best = controller;
+    }
+  }
+  return best;
+}
+
+function onShortcutKeydown(event) {
+  if (typing() || !matchesShortcut(event)) return;
+  const controller = pickActiveController();
+  if (!controller) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (controller.button) controller.button.activate();
+  else controller.session.toggle();
+}
 
 loadSettings().finally(() => {
   applyConsent();

@@ -252,6 +252,26 @@ h1:focus-visible {
 }
 .popup .setting:hover,
 .popup .row:hover { background: var(--hover); }
+.popup .shortcut-row {
+  border-top: 1px solid var(--divider);
+  cursor: default;
+}
+.popup .shortcut-row:hover { background: transparent; }
+.shortcut-btn {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 3px 8px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--track-fill);
+  color: var(--text);
+  cursor: pointer;
+}
+.shortcut-btn:hover { background: var(--hover); }
+.shortcut-btn[data-recording="true"] { border-color: var(--accent); color: var(--accent); }
+.shortcut-btn[data-off="true"] { color: var(--muted); font-weight: 400; }
 .popup .row:focus-visible { outline-offset: -2px; }
 .popup .external {
   width: 18px;
