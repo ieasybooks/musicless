@@ -2,23 +2,35 @@
 // tab shares one WebGPU (or WASM fallback) session instead of duplicating VRAM.
 
 const SEPARATOR_PREFIX = chrome.runtime.getURL("separator.html");
+const RECENT_ATTACH_GUARD_MS = 2000;
 let modelWorker = null;
+let lastAttachAt = 0;
 
 function ensureWorker() {
   if (!modelWorker) {
-    modelWorker = new Worker(new URL("./model-worker.js", import.meta.url), {
+    const worker = new Worker(new URL("./model-worker.js", import.meta.url), {
       type: "module",
       name: "musicless-model",
     });
-    modelWorker.addEventListener("error", () => {
-      try { modelWorker?.terminate(); } catch {}
+    worker.addEventListener("message", ({ data }) => {
+      if (worker !== modelWorker || data?.type !== "idle-shutdown") return;
+      if (Date.now() - lastAttachAt < RECENT_ATTACH_GUARD_MS) return;
+      try { worker.terminate(); } catch {}
+      modelWorker = null;
+      chrome.runtime.sendMessage({ type: "close-offscreen" }).catch(() => {});
+    });
+    worker.addEventListener("error", () => {
+      if (worker !== modelWorker) return;
+      try { worker.terminate(); } catch {}
       modelWorker = null;
     });
+    modelWorker = worker;
   }
   return modelWorker;
 }
 
 function attachPort(port) {
+  lastAttachAt = Date.now();
   ensureWorker().postMessage({ type: "client" }, [port]);
 }
 
@@ -41,8 +53,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   channel.port1.onmessage = ({ data }) => {
     if (data?.type === "status") finish({ loaded: !!data.backend, backend: data.backend ?? null });
   };
-  channel.port1.postMessage({ type: "status" });
-  modelWorker.postMessage({ type: "client" }, [channel.port2]);
+  modelWorker.postMessage({ type: "status" }, [channel.port2]);
   return true;
 });
 
@@ -90,6 +101,7 @@ chrome.runtime.onConnect.addListener((runtimePort) => {
   }
   const channel = new MessageChannel();
   let closed = false;
+  lastAttachAt = Date.now();
   const worker = ensureWorker();
   const onWorkerError = () => {
     if (closed) return;

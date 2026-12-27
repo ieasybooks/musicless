@@ -557,6 +557,10 @@ function onMessage({ data }) {
 }
 
 self.onmessage = (event) => {
+  if (event.data?.type === "shutdown") {
+    model?.disconnect?.();
+    return;
+  }
   if (event.data?.type === "shared-model-failed") {
     model?.failed("the shared model could not start");
     return;

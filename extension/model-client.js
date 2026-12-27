@@ -50,6 +50,10 @@ export function connectModel(modelPort, { onReady, onFailure }) {
   modelPort.onmessage = ({ data }) => {
     if (failure) return; // a late answer cannot revive a failed connection
     pinged = 0;
+    if (data.type === "ping") {
+      modelPort.postMessage({ type: "pong" });
+      return;
+    }
     if (data.type === "ready") {
       started = true;
       settle.resolve(data.seconds);
@@ -67,6 +71,12 @@ export function connectModel(modelPort, { onReady, onFailure }) {
   modelPort.postMessage({ type: "load" });
   return {
     failed,
+    disconnect() {
+      clearTimeout(loadTimer);
+      clearInterval(watch);
+      try { modelPort.postMessage({ type: "disconnect" }); } catch {}
+      try { modelPort.close(); } catch {}
+    },
     load: () => failure ? Promise.reject(failure) : ready,
     async run(magnitude, priority) {
       await ready;

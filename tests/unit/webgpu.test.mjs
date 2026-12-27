@@ -212,3 +212,192 @@ test("background gpu-status and offscreen creation handle absent and active clie
   assert.deepEqual(plain(activeReply), { loaded: true, backend: "webgpu" });
   assert.deepEqual(plain(sentMessages), [{ type: "offscreen-gpu-status" }]);
 });
+
+test("idle WebGPU release reuses healthy GPUDevice on reload to avoid ORT instance leak", async () => {
+  const { ort, created } = makeFakeOrt();
+  let deviceRequests = 0;
+  let destroyed = 0;
+  const device = {
+    queue: { onSubmittedWorkDone: async () => {} },
+    lost: new Promise(() => {}),
+    addEventListener() {},
+    pushErrorScope() {},
+    async popErrorScope() { return null; },
+    destroy() { destroyed++; },
+  };
+  const navigator = {
+    hardwareConcurrency: 4,
+    gpu: {
+      async requestAdapter() {
+        return {
+          limits: { maxBufferSize: 256 * 1024 * 1024 },
+          async requestDevice() {
+            deviceRequests++;
+            return device;
+          },
+        };
+      },
+    },
+  };
+
+  let idleCallback = null;
+  let idleNotified = 0;
+  const fakeSetTimeout = (fn) => {
+    idleCallback = fn;
+    return 1;
+  };
+  const fakeClearTimeout = () => { idleCallback = null; };
+
+  const { createModel } = load("model.js", {
+    ort,
+    BINS: 1024,
+    FRAMES: 512,
+    navigator,
+    MessageChannel,
+    URL,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    performance,
+  }, { rewrite: rewriteModel });
+
+  const model = createModel({ onIdle: () => { idleNotified++; } });
+  await model.load();
+  assert.equal(deviceRequests, 1);
+  assert.equal(created.length, 1);
+  assert.ok(idleCallback, "idle timer should be scheduled");
+
+  // Trigger idle release: session is released, GPUDevice stays alive for reuse.
+  await idleCallback();
+  assert.equal(created[0].released, true);
+  assert.equal(destroyed, 0, "healthy GPUDevice should be kept for reuse");
+  assert.equal(model.backend, null);
+  assert.equal(idleNotified, 1);
+
+  // Reloading reuses the same GPUDevice instead of requesting a new one.
+  await model.load();
+  assert.equal(deviceRequests, 1, "must reuse existing healthy GPUDevice");
+  assert.equal(created.length, 2);
+  assert.equal(created[1].options.executionProviders[0].device, device);
+
+  // Explicit full release destroys the device.
+  await model.release();
+  assert.equal(destroyed, 1);
+});
+
+test("background close-offscreen closes document when idle and skips during recent request", async () => {
+  let onMessage;
+  let clientList = [{ url: "chrome-extension://test/offscreen.html", postMessage() {} }];
+  let closedCount = 0;
+  let now = 10_000;
+  const FakeDate = { now: () => now };
+
+  load("background.js", {
+    Date: FakeDate,
+    self: {
+      clients: { matchAll: async () => clientList },
+      addEventListener() {},
+    },
+    setTimeout,
+    chrome: {
+      runtime: {
+        getURL: (file) => `chrome-extension://test/${file}`,
+        onInstalled: { addListener() {} },
+        onMessage: { addListener: (fn) => { onMessage = fn; } },
+      },
+      offscreen: {
+        createDocument: async () => {},
+        closeDocument: async () => {
+          closedCount++;
+          clientList = [];
+        },
+      },
+      storage: { local: { get: async () => ({ engineToken: "tok" }), set: async () => {} } },
+    },
+  });
+
+  // Recent ensure-offscreen blocks immediate close.
+  await new Promise((resolve) => onMessage({ type: "ensure-offscreen" }, {}, resolve));
+  const blocked = await new Promise((resolve) => onMessage({ type: "close-offscreen" }, {}, resolve));
+  assert.deepEqual(plain(blocked), { ok: false });
+  assert.equal(closedCount, 0);
+
+  // After guard window passes, close-offscreen closes the document.
+  now += 5000;
+  const closed = await new Promise((resolve) => onMessage({ type: "close-offscreen" }, {}, resolve));
+  assert.deepEqual(plain(closed), { ok: true });
+  assert.equal(closedCount, 1);
+});
+
+test("model-worker shuts down when all clients disconnect and handles status without leaking clients", async () => {
+  const hostMessages = [];
+  let onIdleCb = null;
+  let releasedOpts = null;
+  const fakeModel = {
+    backend: "webgpu",
+    busy: false,
+    async load() { return 0.1; },
+    async release(opts) { releasedOpts = opts; this.backend = null; },
+    async run() { return { mask: new Float32Array(4), ms: 1 }; },
+  };
+  const timers = [];
+  const fakeSetTimeout = (fn) => {
+    const id = timers.length + 1;
+    timers.push({ id, fn, cleared: false });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    const t = timers.find((x) => x.id === id);
+    if (t) t.cleared = true;
+  };
+  const workerSelf = {
+    postMessage: (msg) => hostMessages.push(msg),
+    onmessage: null,
+    onconnect: null,
+  };
+
+  load("model-worker.js", {
+    self: workerSelf,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    createModel: ({ onIdle } = {}) => {
+      onIdleCb = onIdle;
+      return fakeModel;
+    },
+  });
+
+  // One-shot status request replies and closes without registering a client.
+  const statusSent = [];
+  let statusClosed = false;
+  workerSelf.onmessage({
+    data: { type: "status" },
+    ports: [{
+      postMessage: (m) => statusSent.push(m),
+      close: () => { statusClosed = true; },
+    }],
+  });
+  assert.deepEqual(plain(statusSent), [{ type: "status", backend: "webgpu" }]);
+  assert.equal(statusClosed, true);
+
+  // Connect one client, then disconnect it -> schedules idle-shutdown.
+  const clientSent = [];
+  let clientClosed = false;
+  const clientPort = {
+    onmessage: null,
+    onmessageerror: null,
+    postMessage: (m) => clientSent.push(m),
+    close: () => { clientClosed = true; },
+  };
+  workerSelf.onmessage({ data: { type: "client" }, ports: [clientPort] });
+  assert.equal(clientSent[0].type, "handshake-ok");
+
+  await clientPort.onmessage({ data: { type: "disconnect" } });
+  assert.equal(clientClosed, true);
+
+  // Fire the scheduled shutdown timer.
+  const pending = timers.filter((t) => !t.cleared);
+  assert.equal(pending.length, 1);
+  await pending[0].fn();
+  assert.deepEqual(plain(releasedOpts), { destroyDevice: true });
+  assert.deepEqual(plain(hostMessages), [{ type: "idle-shutdown" }]);
+  assert.ok(typeof onIdleCb === "function");
+});

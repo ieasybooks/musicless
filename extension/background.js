@@ -39,7 +39,10 @@ function engineToken() {
 
 const OFFSCREEN_URL = chrome.runtime.getURL?.("offscreen.html") ?? "";
 const EXTENSION_ORIGIN = chrome.runtime.getURL?.("") ?? "";
+const OFFSCREEN_CLOSE_GUARD_MS = 2000;
 let creatingOffscreen = null;
+let closingOffscreen = null;
+let lastOffscreenRequestAt = 0;
 
 async function findOffscreenClient() {
   const swClients = typeof self !== "undefined" ? self.clients : null;
@@ -52,6 +55,8 @@ async function findOffscreenClient() {
 // so multiple YouTube tabs do not allocate separate copies of the model in VRAM.
 async function ensureOffscreen() {
   if (!chrome.offscreen) throw new Error("Offscreen API unavailable");
+  lastOffscreenRequestAt = Date.now();
+  if (closingOffscreen) await closingOffscreen;
   const existing = await findOffscreenClient();
   if (existing) return existing;
   creatingOffscreen ??= (async () => {
@@ -74,6 +79,27 @@ async function ensureOffscreen() {
     creatingOffscreen = null;
   });
   return creatingOffscreen;
+}
+
+async function closeOffscreen() {
+  if (!chrome.offscreen?.closeDocument) return false;
+  if (creatingOffscreen || Date.now() - lastOffscreenRequestAt < OFFSCREEN_CLOSE_GUARD_MS) {
+    return false;
+  }
+  if (closingOffscreen) return closingOffscreen;
+  closingOffscreen = (async () => {
+    const existing = await findOffscreenClient();
+    if (!existing) return false;
+    try {
+      await chrome.offscreen.closeDocument();
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => {
+    closingOffscreen = null;
+  });
+  return closingOffscreen;
 }
 
 // Broker a direct zero-copy MessagePort from separator.html to offscreen.html.
@@ -115,6 +141,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     ensureOffscreen().then(
       () => sendResponse({ ok: true }),
       (error) => sendResponse({ ok: false, message: error?.message || "Offscreen failed" }),
+    );
+    return true;
+  }
+  if (message?.type === "close-offscreen") {
+    closeOffscreen().then(
+      (closed) => sendResponse({ ok: closed }),
+      () => sendResponse({ ok: false }),
     );
     return true;
   }

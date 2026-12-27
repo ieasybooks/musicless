@@ -101,7 +101,7 @@ function yieldTurn() {
 }
 
 // Lower priority values run first; equal priorities run in arrival order.
-export function createModel() {
+export function createModel({ onIdle } = {}) {
   let session = null;
   let gpuState = null;
   let backend = null;
@@ -126,24 +126,36 @@ export function createModel() {
     idleTimer = setTimeout(async () => {
       idleTimer = null;
       if (busy || queue.length || !session) return;
-      busy = true;
-      try {
-        await releaseSession();
-        console.info("[Musicless GPU] Released idle model session");
-      } finally {
-        busy = false;
-        if (queue.length) pump();
+      // On WASM, releasing the session does not shrink WebAssembly.Memory and
+      // only adds reload latency; full cleanup happens when the worker exits.
+      // On WebGPU, release the session to free VRAM while keeping the healthy
+      // GPUDevice alive so ORT's webgpuRegisterDevice WeakMap reuses the same
+      // deviceId instead of leaking a new C++ WebGPU instance on reload.
+      if (backend === "webgpu") {
+        busy = true;
+        try {
+          await releaseSession({ destroyDevice: false });
+          console.info("[Musicless GPU] Released idle WebGPU model session");
+        } finally {
+          busy = false;
+          if (queue.length) pump();
+        }
+      }
+      if (!busy && !queue.length) {
+        try { onIdle?.(); } catch {}
       }
     }, IDLE_RELEASE_MS);
+    idleTimer?.unref?.();
   }
 
-  async function releaseSession() {
+  async function releaseSession({ destroyDevice = true } = {}) {
     clearIdleTimer();
     if (releasing) return releasing;
     const prevSession = session;
-    const prevGpu = gpuState;
+    const shouldDestroyGpu = destroyDevice || !!gpuState?.getError();
+    const prevGpu = shouldDestroyGpu ? gpuState : null;
     session = null;
-    gpuState = null;
+    if (shouldDestroyGpu) gpuState = null;
     backend = null;
     loading = null;
     releasing = (async () => {
@@ -158,7 +170,8 @@ export function createModel() {
   }
 
   async function createWebGpuSession() {
-    const state = await requestWebGpuState();
+    const reused = gpuState && !gpuState.getError() ? gpuState : null;
+    const state = reused || await requestWebGpuState();
     if (!state) return null;
     let created = null;
     try {
@@ -184,6 +197,7 @@ export function createModel() {
       if (created) {
         try { await created.release(); } catch {}
       }
+      if (gpuState === state) gpuState = null;
       state.destroy();
       throw error;
     }
@@ -311,12 +325,15 @@ export function createModel() {
 
   return {
     load,
-    release: releaseSession,
+    release: (options) => releaseSession(options),
     get seconds() {
       return seconds;
     },
     get backend() {
       return backend;
+    },
+    get busy() {
+      return busy || queue.length > 0;
     },
     // magnitude: Float32Array shaped INPUT_SHAPE. Resolves to { mask, ms }.
     run(magnitude, priority) {

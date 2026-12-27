@@ -152,6 +152,9 @@ window.addEventListener("message", async (event) => {
   try {
     const modelPort = await connectSharedModel(engineToken, worker);
     worker.postMessage({ type: "port" }, [pagePort, modelPort]);
+    window.addEventListener("pagehide", () => {
+      try { worker.postMessage({ type: "shutdown" }); } catch {}
+    }, { once: true });
   } catch {
     const fallback = new MessageChannel();
     worker.postMessage({ type: "port" }, [pagePort, fallback.port1]);
