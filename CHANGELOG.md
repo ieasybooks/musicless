@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The keyboard shortcut Alt+M (Option+M on a Mac) removes or
+  restores the music on the video you are watching, like the button on the
+  player. The button's tooltip shows it. It does nothing while you type in a
+  text box.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

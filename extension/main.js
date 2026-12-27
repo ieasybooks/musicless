@@ -5,7 +5,7 @@
 // prepared.
 
 import { IN_FIREFOX, adopt, renewLeashes } from "./audio.js";
-import { Button } from "./button.js";
+import { Button, typing } from "./button.js";
 import { CaptureBus } from "./capture-bus.js";
 import { Engine } from "./engine.js";
 import { DEBUG, Session } from "./session.js";
@@ -139,6 +139,29 @@ function sayAlive() {
   capture.alive();
 }
 
+// A paused Short may still have its full layout box after scrolling away.
+// Prefer a playing video, then the largest part actually visible on screen.
+function shortcutTarget() {
+  let best = null;
+  let bestArea = 0;
+  const fullscreen = document.fullscreenElement;
+  for (const controller of controllers.values()) {
+    const { video, button } = controller;
+    if (!button?.host || (fullscreen && !fullscreen.contains(video))) continue;
+    if (!video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+    const box = video.getBoundingClientRect();
+    const width = Math.min(box.right, innerWidth) - Math.max(box.left, 0);
+    const height = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
+    if (width < 48 || height < 48) continue;
+    const area = width * height;
+    if (!best || (video.paused !== best.video.paused ? !video.paused : area > bestArea)) {
+      best = controller;
+      bestArea = area;
+    }
+  }
+  return best?.button;
+}
+
 function start() {
   clearEarlierCopy();
   scan(document);
@@ -155,6 +178,18 @@ function start() {
     if (removed) scheduleRefresh();
   }).observe(document.documentElement, { childList: true, subtree: true });
 
+  document.addEventListener("keydown", (event) => {
+    // The letter M, or the M key where it gives no Latin letter (Option on a Mac, Arabic).
+    const m = /^m$/i.test(event.key) || (!/^[a-z]$/i.test(event.key) && event.code === "KeyM");
+    if (!event.isTrusted || event.defaultPrevented || event.isComposing || event.repeat || typing() || !m ||
+      !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    const current = shortcutTarget();
+    if (!current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    current.activate();
+    current.flash();
+  }, true);
   document.addEventListener("fullscreenchange", refresh, true);
   document.addEventListener("yt-navigate-finish", scheduleRefresh, true);
   let lastUrl = location.href;

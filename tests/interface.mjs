@@ -482,6 +482,53 @@ try {
     return state;
   });
 
+  await step("on a Short the button has the browser's tooltip with the shortcut, and no sign flashes", async () => {
+    await playerUI(page, true);
+    const state = await page.evaluate(() => {
+      ui.control.render();
+      ui.control.showTip();
+      ui.control.flash();
+      return { title: ui.control.el.title, tipHidden: ui.control.tip.hidden, bezel: !!document.querySelector(".musicless-bezel") };
+    });
+    assert.match(state.title, /^Remove music \(⁦(Alt\+M|⌥M)⁩\)$/);
+    assert(state.tipHidden && !state.bezel);
+    await playerUI(page);
+    const watch = await page.evaluate(() => {
+      ui.control.render();
+      ui.control.flash();
+      return { title: ui.control.el.getAttribute("title"), bezel: !!document.querySelector(".musicless-bezel") };
+    });
+    assert(watch.title === null && watch.bezel, "the regular player keeps its own tooltip and the sign");
+    return { shorts: state, watch };
+  });
+
+  await step("the loading spinner replaces the shortcut note without overlap", async () => {
+    await playerUI(page);
+    const states = await page.evaluate(() => {
+      const { host, control, session } = ui;
+      host.classList.add("ytp-delhi-modern");
+      const center = () => ({ note: !!host.querySelector(".musicless-bezel"), notice: !control.notice.hidden });
+      session.on = true;
+      session.status = "starting";
+      control.render();
+      control.flash();
+      const initial = center();
+      control.workingSince -= 1000; // Reach the spinner delay while the note is still in the DOM.
+      control.render();
+      const loading = center();
+      control.flash();
+      const stillLoading = center();
+      session.status = "on";
+      control.render();
+      return { initial, loading, stillLoading, ready: center() };
+    });
+    assert.deepEqual(states.initial, { note: true, notice: false });
+    assert.deepEqual(states.loading, { note: false, notice: true });
+    assert.deepEqual(states.stillLoading, states.loading);
+    assert.deepEqual(states.ready, { note: false, notice: false });
+    return states;
+  });
+
   await step("the welcome instruction's glyph stays visible in forced colors", async () => {
     await setSettings(browser, extensionId, { consented: true });
     await gotoExtensionPage(page, extensionId, "welcome.html");
@@ -534,6 +581,61 @@ try {
       const state = await waitFor(videoPage, s => s.status === "off", { label: "new default off" });
       assert(!state.holding && !state.attached);
       return { manualOnReset: true, manualOffReset: true, currentVideoPreserved: true, nextVideoUsesDefault: true };
+    } finally {
+      await videoPage.close();
+      await setSettings(browser, extensionId, { autoStart: true });
+    }
+  });
+
+  await step("Alt+M toggles the visible video, but not while typing", async () => {
+    await setSettings(browser, extensionId, { consented: true, autoStart: false });
+    const videoPage = await newPage(browser);
+    const shortcut = async () => {
+      await videoPage.keyboard.down("Alt");
+      await videoPage.keyboard.press("KeyM");
+      await videoPage.keyboard.up("Alt");
+    };
+    try {
+      await videoPage.goto(playerURL);
+      await bringToFront(videoPage);
+      await videoPage.waitForFunction(() => window.playerReady === true);
+      await waitFor(videoPage, s => s.status === "off", { label: "default off" });
+      assert.equal(await videoPage.$eval(".musicless-btn", el => el.getAttribute("aria-keyshortcuts")), "Alt+M");
+      await videoPage.keyboard.down("Shift");
+      await shortcut();
+      await videoPage.keyboard.up("Shift");
+      assert.equal((await frameState(videoPage)).on, false, "an extra modifier leaves the video alone");
+      await shortcut();
+      assert(await videoPage.$('.musicless-bezel[data-on="true"]'), "the struck note flashes in the middle");
+      await waitFor(videoPage, s => s.on, { label: "shortcut on" });
+      await shortcut();
+      assert.equal(await videoPage.$$eval(".musicless-bezel", all => all.map(el => el.dataset.on).join()), "false",
+        "one sign at a time, the plain note");
+      await waitFor(videoPage, s => s.status === "off", { label: "shortcut off" });
+      await sleep(1200);
+      assert.equal(await videoPage.$(".musicless-bezel"), null, "the sign goes away");
+      await videoPage.evaluate(() => document.body.append(Object.assign(document.createElement("input"), { id: "typing" })));
+      await videoPage.focus("#typing");
+      await shortcut();
+      await sleep(700);
+      assert.equal((await frameState(videoPage)).status, "off", "the shortcut must not act while typing");
+      // The first player stays in the document when a second one scrolls into view.
+      await videoPage.evaluate(() => {
+        document.activeElement.blur();
+        document.querySelector("video").pause();
+        const first = document.querySelector(".player");
+        first.style.cssText = "position:fixed;top:-600px";
+        const second = document.createElement("div");
+        second.id = "second";
+        second.className = "player";
+        second.append(document.createElement("video"));
+        document.body.append(second);
+      });
+      await videoPage.waitForSelector('#second .musicless-btn[aria-pressed="false"]');
+      await shortcut();
+      await videoPage.waitForSelector('#second .musicless-btn[aria-pressed="true"]', { timeout: 3000 });
+      assert.equal(await videoPage.$eval(".player .musicless-btn", el => el.getAttribute("aria-pressed")), "false", "the offscreen video stays off");
+      return { toggledOn: true, toggledOff: true, ignoredWhileTyping: true, visibleTarget: true };
     } finally {
       await videoPage.close();
       await setSettings(browser, extensionId, { autoStart: true });
