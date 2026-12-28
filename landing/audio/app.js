@@ -16,6 +16,7 @@ const icons = {
 };
 let state = 'empty', phase = '', percent = null, remaining = null, errorCode = '';
 let file, info, worker, startupTimer, autoRun = false;
+const encoders = new Map();
 let originalURL, resultURL, resultName, listening = 'processed';
 let supported = null;
 // The preview plays through one of these. Only a video's is ever on the page.
@@ -54,10 +55,36 @@ function allowSleep() {
 }
 document.addEventListener('visibilitychange', keepAwake);
 
+// MediaBunny starts an encoder for the initial check and another for the export.
+// Keep each port alive only for the lifetime of its encoder.
+function stopEncoder(encoder) {
+  encoder.terminate();
+  encoders.get(encoder).close();
+  encoders.delete(encoder);
+}
+function startEncoder(url, port) {
+  let encoder;
+  try { encoder = new Worker(url); }
+  catch {
+    port.close();
+    return showError('encode-unsupported');
+  }
+  encoders.set(encoder, port);
+  encoder.onmessage = ({ data }) => port.postMessage(data);
+  encoder.onerror = event => {
+    event.preventDefault();
+    if (encoders.has(encoder)) showError('encode-unsupported');
+  };
+  port.onmessage = ({ data }) => {
+    if (data === 'terminate') stopEncoder(encoder);
+    else encoder.postMessage(data);
+  };
+}
 function stopWorker() {
   allowSleep();
   clearTimeout(startupTimer);
   worker?.terminate();
+  for (const encoder of encoders.keys()) stopEncoder(encoder);
   worker = undefined;
 }
 function releaseMedia() {
@@ -116,7 +143,7 @@ function startWorker() {
     if (!isSecureContext || !globalThis.Worker || !globalThis.WebAssembly) throw new Error('Unsupported');
     const current = worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     startupTimer = setTimeout(() => showError('runtime'), 15000);
-    current.onmessage = ({ data }) => {
+    current.onmessage = ({ data, ports: [port] }) => {
       if (current !== worker) return;
       if (data.type === 'capability') {
         clearTimeout(startupTimer);
@@ -153,10 +180,12 @@ function startWorker() {
         stopWorker();
         render(true);
         say(c.done);
-      } else if (data.type === 'error') showError(data.code);
+      } else if (data.type === 'encoder') startEncoder(data.url, port);
+      else if (data.type === 'error') showError(data.code);
     };
     current.onerror = event => {
       event.preventDefault();
+      if (current !== worker) return;
       showError(state === 'working' ? 'processing' : 'runtime');
     };
   } catch { unavailable(); }
@@ -201,7 +230,14 @@ function reset() {
   state = supported === false ? 'unsupported' : 'empty'; render(true);
 }
 
-workspace.addEventListener('click', async event => {
+// A pause or a source switch can interrupt play() before it starts.
+function playPreview() {
+  const source = player.src;
+  player.play().catch(error => {
+    if (error.name !== 'AbortError' && player.src === source) previewError();
+  });
+}
+workspace.addEventListener('click', event => {
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (action === 'choose') chooseFile();
   if (action === 'run') run();
@@ -216,8 +252,7 @@ workspace.addEventListener('click', async event => {
     else { state = 'empty'; render(true); startWorker(); }
   }
   if (action === 'play') {
-    if (!player.paused) player.pause();
-    else try { await player.play(); } catch { previewError(); }
+    if (player.paused) playPreview(); else player.pause();
   }
   if (action === 'processed' || action === 'original') {
     if (action === listening) return;
@@ -228,7 +263,7 @@ workspace.addEventListener('click', async event => {
     player.src = action === 'processed' ? resultURL : originalURL;
     player.currentTime = position;
     for (const btn of workspace.querySelectorAll('.audio-listen button')) btn.setAttribute('aria-pressed', String(btn.dataset.action === action));
-    if (resume) try { await player.play(); } catch { previewError(); }
+    if (resume) playPreview();
   }
 });
 picker.addEventListener('change', () => selectFiles(picker.files));
@@ -256,6 +291,10 @@ function previewError(text = c.previewError) {
 for (const element of [audio, video]) {
   for (const name of ['play', 'pause', 'ended', 'timeupdate', 'loadedmetadata']) element.addEventListener(name, updatePlayer);
   element.addEventListener('error', () => previewError());
+  element.addEventListener('playing', () => {
+    const message = $('#audio-preview-error');
+    if (element === player && message?.textContent === c.previewError) message.hidden = true;
+  });
 }
 // A browser that can't decode the picture (often a phone's HEVC) can still play the sound.
 video.addEventListener('loadedmetadata', () => {

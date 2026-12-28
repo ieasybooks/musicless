@@ -4,6 +4,17 @@ import { inspect, prepareEncoder, preflight, makeOutput, encode, readWindow, joi
 import { getModel } from './model-cache.js';
 import { openSink, sinkTarget } from './sink.js';
 
+// Firefox can hang when a worker starts another worker. Ask the page to start
+// MediaBunny's encoders. A port supports the message API they use, plus we
+// need to forward terminate() so the page can stop the encoder.
+self.Worker = function EncoderWorker(url) {
+  const { port1, port2 } = new MessageChannel();
+  postMessage({ type: 'encoder', url }, [port2]);
+  port1.terminate = () => port1.postMessage('terminate');
+  port1.start();
+  return port1;
+};
+
 let media;
 let busy = false;
 const report = (phase, percent = null, remaining = null) => postMessage({ type: 'progress', phase, percent, remaining });
@@ -82,8 +93,9 @@ self.onmessage = async ({ data }) => {
     }
   } catch (error) {
     console.error('Musicless audio:', stage, error);
-    postMessage({ type: 'error', code: error.code || stage });
+    // A browser's own errors can have a number as their code.
+    postMessage({ type: 'error', code: typeof error?.code === 'string' ? error.code : stage });
   } finally { busy = false; }
 };
-// Cancellation is immediate: the UI terminates this worker (and its decoders,
-// encoder workers, fetches, WASM memory), then inspects the file in a fresh one.
+// On cancellation the page terminates this worker and the encoder workers,
+// then inspects the file in a fresh worker.

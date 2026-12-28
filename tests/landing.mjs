@@ -116,13 +116,28 @@ console.log('Browser:', await browser.version());
 await page.evaluateOnNewDocument(() => {
   window.testEvents = [];
   window.testMode = {};
+  window.activeEncoders = new Set();
   const NativeWorker = Worker;
   window.Worker = class extends NativeWorker {
     constructor(url, options) {
+      if (options?.type !== 'module') {
+        if (window.testMode.blockEncoder) throw new DOMException('Encoder blocked', 'SecurityError');
+        const encoder = new NativeWorker(url);
+        window.activeEncoders.add(encoder);
+        encoder.terminate = () => {
+          window.activeEncoders.delete(encoder);
+          NativeWorker.prototype.terminate.call(encoder);
+        };
+        if (window.testMode.failEncoder) queueMicrotask(() => encoder.dispatchEvent(new ErrorEvent('error', { cancelable: true })));
+        if (window.testMode.holdEncoder) encoder.postMessage = () => {};
+        return encoder;
+      }
       const mode = JSON.stringify(window.testMode);
       const script = `
         const mode = ${mode};
+        self.Worker = class { constructor() { throw new Error('Test: a worker started a worker'); } }; // Firefox can stop for good there
         if (mode.bootstrapFail) throw new Error('Test: worker module failed to load');
+        if (mode.safari) Object.defineProperty(navigator, 'vendor', {value: 'Apple Computer, Inc.'}); // MediaBunny then reads files as it does there
         if (mode.noDecoder) self.AudioDecoder = undefined;
         if (mode.nativeEncoder) self.AudioEncoder = class {
           static isConfigSupported = async config => ({supported: true, config});
@@ -337,10 +352,10 @@ async function checkAndroidGuide() {
       await tab.click('.free a');
       await tab.waitForSelector('details[open] #android-setup', { visible: true });
       assert.equal(await tab.$eval('.tutorial .film-play', link => link.href), 'https://www.youtube.com/shorts/' + video);
-      await tab.$eval('.tutorial img', async img => {
-        img.scrollIntoView();
-        await img.decode();
-      });
+      // Firefox rejects decode() until the lazy poster starts loading.
+      await tab.$eval('.tutorial img', img => img.scrollIntoView({ behavior: 'instant' }));
+      await tab.waitForFunction(() => document.querySelector('.tutorial img').naturalWidth > 0);
+      await tab.$eval('.tutorial img', img => img.decode());
       const box = el => {
         const { width, height } = el.getBoundingClientRect();
         return { width, height };
@@ -479,8 +494,25 @@ try {
   assert.equal(await page.$eval('.audio-play', element => element.getAttribute('aria-label')), 'Play preview', 'No autoplay');
   await page.click('.audio-play');
   await page.waitForFunction(() => document.querySelector('#audio-elapsed').textContent !== '0:00');
-  await page.click('[data-action=original]');
+  // Switches before the other version has started to play are not failures.
+  await page.evaluate(() => { for (const action of ['original', 'processed', 'original']) document.querySelector(`[data-action=${action}]`).click(); });
   assert.equal(await page.$eval('[data-action=original]', element => element.getAttribute('aria-pressed')), 'true');
+  const position = await page.$eval('#audio-seek', element => element.valueAsNumber);
+  await page.waitForFunction(position => document.querySelector('#audio-seek').valueAsNumber > position, {}, position);
+  assert.equal(await page.$eval('#audio-preview-error', element => element.hidden), true);
+  // A browser can reject play() without firing a media error.
+  await page.click('.audio-play');
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play;
+      return Promise.reject(new DOMException('Playback denied', 'NotAllowedError'));
+    };
+  });
+  await page.click('.audio-play');
+  assert.equal(await page.$eval('#audio-preview-error', element => element.hidden), false);
+  await page.click('.audio-play');
+  await page.waitForFunction(() => document.querySelector('#audio-preview-error').hidden);
   await page.click('[data-action=reset]');
   await clearEvents();
   assert.equal((await choose('voice-and-music.m4a')).state, 'ready');
@@ -692,6 +724,41 @@ assert score > 20, score
   await page.bringToFront();
   console.log('PASS choosing a file on Android without the camera prompt');
 
+  const announced = await page.evaluate(() => {
+    const input = document.querySelector('#audio-file');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(1000)], 'canceled.mp3'));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+    document.querySelector('[data-action=cancel]').click();
+    return document.querySelector('#audio-announcement').textContent;
+  });
+  assert.equal(announced, 'Canceled. You can try again.', 'The file is gone: none is ready');
+  console.log('PASS cancellation while a file is checked');
+
+  await mode({ holdEncoder: true });
+  await choose('mono.mp3');
+  await page.click('[data-action=run]');
+  await page.waitForFunction(() => window.activeEncoders.size === 1);
+  await page.click('[data-action=cancel]');
+  await state(['ready']);
+  assert.equal(await page.evaluate(() => window.activeEncoders.size), 0);
+  console.log('PASS cancellation stops the encoder during preflight');
+
+  for (const failure of [{ blockEncoder: true }, { failEncoder: true }]) {
+    await mode(failure);
+    await choose('mono.mp3');
+    await page.click('[data-action=run]');
+    assert.ok((await state(['error'], 10000)).text.includes('couldn’t prepare the tools'));
+    assert.equal(await page.evaluate(() => window.activeEncoders.size), 0);
+  }
+  await mode({});
+  await page.click('[data-action=retry]');
+  assert.equal((await state(['done', 'error'])).state, 'done');
+  assert.equal(await page.evaluate(() => window.activeEncoders.size), 0);
+  await page.click('[data-action=reset]');
+  console.log('PASS retry after the browser blocked the encoder worker');
+
   await clearCache();
   await mode({ failModel: true });
   assert.equal((await choose('mono.mp3')).state, 'ready');
@@ -719,6 +786,20 @@ assert score > 20, score
   console.log('PASS cancellation during model download');
   await submit();
   await page.click('[data-action=reset]');
+
+  // The page reads the file again after Cancel. In Safari that fails with a DOMException whose code is a number.
+  await clearCache();
+  await mode({ safari: true, holdModel: true });
+  writeFileSync(join(work, 'gone.mp3'), readFileSync(join(work, 'mono.mp3')));
+  await choose('gone.mp3');
+  await page.click('[data-action=run]');
+  await page.waitForFunction(() => document.querySelector('.audio-status-heading')?.textContent.includes('Downloading'));
+  rmSync(join(work, 'gone.mp3'));
+  await page.click('[data-action=cancel]');
+  const gone = await state(['ready', 'error']);
+  assert.ok(gone.text.includes('couldn’t be read'), gone.text);
+  console.log('PASS a file deleted meanwhile');
+  await mode({});
   await choose('voice-and-music.mp3');
   await page.click('[data-action=run]');
   await page.waitForFunction(() => document.querySelector('.audio-status-heading')?.textContent.includes('Removing music'));

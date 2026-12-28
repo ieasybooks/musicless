@@ -163,6 +163,9 @@ details p { max-width: 650px; font-size: 15px; line-height: 1.75; color: var(--m
   .stores .button svg { width: 16px; height: 16px; }
   .stores .button .arrow { display: none; }
 }
+@media (max-width: 375px) {
+  .shell, .main { padding-inline: 16px; }
+}
 @media (max-width: 359px) {
   .stores .button svg { display: none; }
 }
