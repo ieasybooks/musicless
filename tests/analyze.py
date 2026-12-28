@@ -20,6 +20,7 @@ music is much louder than the voice:
                   (<base>.media.json); valid at any playback speed
   played_s        with --source: seconds with sound from the page itself (a held or
                   stalled video has none)
+  media_advance_s with --source: playhead progress between the first and last readings
   music_left_db   with --source: the output against the page's own sound where the 1x
                   reference has no voice, only music (0: all of it is still there)
   over_silence    0.5 s windows where the page's audio is silent (paused or
@@ -82,7 +83,7 @@ def voiced_windows(length, span, margin, hop=1):
     """Use the same intervals for waveform and envelope alignment."""
     last = length - span - margin
     heard = False
-    for start in range(margin, last, span):
+    for start in range(margin, last + 1, span):
         if db(output[start * hop : (start + span) * hop]) >= -50:
             heard = True
             yield start
@@ -239,8 +240,10 @@ if "--source" in sys.argv:
     # event that brings the voice back: 10 ms later here, 30 ms on a busy machine.
     # Allow 50 ms after a stall, without masking gaps elsewhere in the clip.
     index = np.arange(len(playing))
-    last_silent = np.maximum.accumulate(np.where(playing, -11, index))
-    settled = index - last_silent > 10
+    # A single quiet frame between words must not mask the next syllable.
+    last_sound = np.maximum.accumulate(np.where(playing, index, -1))
+    last_stall = np.maximum.accumulate(np.where(index - last_sound >= 10, index, -11))
+    settled = playing & (index - last_stall > 10)
     out_frames = np.sqrt(np.mean(output[: len(env_out) * HOP].reshape(len(env_out), HOP) ** 2, axis=1))
     voiced = (20 * np.log10(env_media + 1e-9) > -35) & np.isfinite(media_at) & settled
     silent = 20 * np.log10(out_frames + 1e-9) < -70
@@ -253,6 +256,7 @@ if "--source" in sys.argv:
     pauses = inside & (env_media < 0.001) & (page_frames > 0.01)
     media_metrics = {
         "music_left_db": round(float(np.median(20 * np.log10(out_frames[pauses] / page_frames[pauses] + 1e-9))), 1) if np.sum(pauses) >= 20 else None,
+        "media_advance_s": round(float(medias[-1] - medias[0]), 2),
         "played_s": round(float(np.sum(playing)) * HOP / rate, 1),
         "media_silent_gaps": media_gaps,
         "media_env_lag_ms": float(np.median(lags_m)) if lags_m else None,

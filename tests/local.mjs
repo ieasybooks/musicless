@@ -107,7 +107,8 @@ const HEARD_DB = -50;
 // of it at media time (the extension's own windows; Spleeter's output depends on
 // where its windows fall, so a reference cut from the recording disagrees in places).
 function good(a) {
-  if (!(a.played_s > a.seconds / 2) || a.over_silence !== 0 || a.media_dropouts !== 0) return false;
+  if (!(a.played_s > a.seconds / 2 && a.media_advance_s > a.seconds / 2)) return false;
+  if (a.over_silence !== 0 || a.media_dropouts !== 0) return false;
   if (a.music_left_db != null && a.music_left_db > -15) return false;
   if (a.windows === 0) return a.reference_db < -40 && a.output_db < -40;
   return Math.abs(a.lag_ms) <= LAG_LIMIT_MS && a.lag_spread_ms <= LAG_SPREAD_LIMIT_MS &&
@@ -209,8 +210,9 @@ for (const variant of VARIANTS) {
     const a = await listen(page, `${variant}-stall`, 12);
     const state = await frameState(page);
     // Silent while the video is frozen, then back in sync once it plays again.
-    const frozen_s = +(a.seconds - a.played_s).toFixed(1);
-    report.record(`${tag} network stall mid-play`, frozen_s >= 1 && a.over_silence === 0 && state.status === "on" && good(a),
+    // Require both a stopped playhead and silence. A quiet passage alone is not a stall.
+    const frozen_s = +(a.seconds - Math.max(a.played_s, a.media_advance_s)).toFixed(1);
+    report.record(`${tag} network stall mid-play`, frozen_s >= 1 && state.status === "on" && good(a),
       { frozen_s, over_silence: a.over_silence, holds: state.holds - before.holds, lag_ms: a.lag_ms, lag_spread_ms: a.lag_spread_ms, corr: a.corr,
         media_env_corr: a.media_env_corr, media_dropouts: a.media_dropouts, media_silent_gaps: a.media_silent_gaps, music_left_db: a.music_left_db });
   });

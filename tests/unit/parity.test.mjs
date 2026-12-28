@@ -153,6 +153,17 @@ test("the sync check catches late speech even when the first words fall in the r
   assert.ok(Math.abs(result.env_lag_ms - 120) <= 5, `envelope lag ${result.env_lag_ms} ms`);
 });
 
+test("the sync check measures the last full interval when it fits exactly", { skip }, () => {
+  // Two 3 s windows and two 0.5 s margins fill a 7 s recording.
+  const word = Int16Array.from(synthStems().voice.left.subarray(RATE / 2, 1.5 * RATE), x => x * 32767);
+  const samples = new Int16Array(7 * RATE);
+  samples.set(word, RATE);
+  samples.set(word, 4 * RATE);
+  const result = measureDelay(samples, 0.06);
+  assert.equal(result.windows, 2);
+  assert.ok(Math.abs(result.lag_ms - 60) < 2, `lag ${result.lag_ms} ms`);
+});
+
 test("the sync check ignores a louder repeat just outside the measurement window", { skip }, () => {
   const word = synthStems().voice.left.subarray(RATE / 2, 0.75 * RATE);
   const samples = new Int16Array(4.5 * RATE);
