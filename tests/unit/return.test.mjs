@@ -191,3 +191,17 @@ test("removing a return target during the initial read leaves setup offering You
   assert.equal(page.elements.get("back").hidden, true);
   assert.equal(page.elements.get("open").hidden, false);
 });
+
+test("a new setup request during Back survives the previous video's reply", async () => {
+  const page = await fromVideo("chrome-extension://test/");
+  const first = page.handlers.back();
+  page.request({ id: 8, frameId: 3, documentId: "doc-2" });
+  await first;
+  assert.deepEqual(page.forgotten, []);
+  assert.deepEqual(page.activated, []);
+  assert.deepEqual(page.closed, []);
+  await page.handlers.back();
+  assert.deepEqual(page.activated, [8]);
+  assert.deepEqual(page.forgotten, ["videoTab"]);
+  assert.deepEqual(page.closed, [99]);
+});

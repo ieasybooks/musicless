@@ -110,15 +110,21 @@ chrome.storage.session.get("videoTab").then(async ({ videoTab: tab }) => {
 // page closes. A page that has since replaced that document is not reloaded. If
 // the tab is gone, this page stays, and offers YouTube instead of the way back.
 $("back").addEventListener("click", async () => {
-  const { id, frameId, documentId } = videoTab;
+  const target = videoTab;
+  if (!target) return;
+  const { id, frameId, documentId } = target;
   // Both IDs matter on Chrome/Firefox: a document alone can still be in the
   // Back/Forward cache. Safari rejects specifying both frameId and documentId.
   const options = IN_SAFARI ? { documentId } : { frameId, documentId };
   await chrome.tabs.sendMessage(id, { type: "reload" }, options).catch(() => {});
+  // A different video can request this same page while the first one replies.
+  if (videoTab !== target) return;
+  offerBack(null);
   await chrome.storage.session.remove("videoTab");
+  if (videoTab) return;
   const tab = await chrome.tabs.update(id, { active: true }).catch(() => null);
-  if (!tab) return;
+  if (!tab || videoTab) return;
   await chrome.windows?.update?.(tab.windowId, { focused: true });
   const self = await chrome.tabs.getCurrent();
-  if (self) await chrome.tabs.remove(self.id);
+  if (self && !videoTab) await chrome.tabs.remove(self.id);
 });
