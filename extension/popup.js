@@ -1,6 +1,6 @@
 // Toolbar popup: one-time consent, then the default for every video the user opens.
 import { localizePage, localizeWithGlyph, t } from "./i18n.js";
-import { loadSettings } from "./settings.js";
+import { loadSettings, onSettingsChanged } from "./settings.js";
 import { hasSiteAccess, requestSiteAccess } from "./site-access.js";
 
 const $ = (id) => document.getElementById(id);
@@ -22,17 +22,19 @@ function show(consented) {
 }
 
 // The switch sets the default for every video the user opens. The player button changes one video.
-function hint() {
-  const on = $("autoStart").checked;
+const toggle = $("autoStart");
+let savedDefault;
+function showDefault(on) {
+  toggle.checked = on;
   localizeWithGlyph($("oneVideo"), on ? "popup_default_on" : "popup_one_video", { on });
-  $("autoStart").setAttribute("aria-describedby", "oneVideo");
+  toggle.setAttribute("aria-describedby", "oneVideo");
 }
 
 // `consented` stays false until the user turns Musicless on, here or on the first-run page.
 // In Safari, Musicless also needs to be allowed on YouTube: the same button asks.
 function render(stored, access) {
-  $("autoStart").checked = stored.autoStart;
-  hint();
+  savedDefault = stored.autoStart;
+  showDefault(savedDefault);
   show(stored.consented && access);
   $("accessHint").hidden = access;
 }
@@ -47,9 +49,30 @@ $("accept").addEventListener("click", async () => {
   }
   $("done").hidden = false;
   show(true);
-  $("autoStart").focus();
+  toggle.focus();
 });
-$("autoStart").addEventListener("change", () => {
-  hint();
-  chrome.storage.sync.set({ autoStart: $("autoStart").checked });
+onSettingsChanged(({ autoStart }) => {
+  if (savedDefault === autoStart) return;
+  savedDefault = autoStart;
+  showDefault(savedDefault);
+});
+// Keep keyboard focus on the switch while allowing only one write at a time.
+toggle.addEventListener("click", (event) => {
+  if (toggle.ariaDisabled === "true") event.preventDefault();
+});
+toggle.addEventListener("change", async () => {
+  const autoStart = toggle.checked;
+  toggle.ariaDisabled = "true";
+  $("saveError").hidden = true;
+  showDefault(autoStart);
+  try {
+    await chrome.storage.sync.set({ autoStart });
+    // Another window may already have changed the default again.
+    savedDefault = toggle.checked;
+  } catch {
+    showDefault(savedDefault);
+    $("saveError").hidden = false;
+  } finally {
+    toggle.ariaDisabled = "false";
+  }
 });

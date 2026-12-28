@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { load, plain } from "./sandbox.mjs";
+import { flush, load, plain } from "./sandbox.mjs";
 
 function storage() {
   let changed, finish, fail;
@@ -79,4 +79,64 @@ test("unavailable storage leaves consent off, or preserves a value already obser
     s.fail(); await loading;
     assert.equal(s.settings.consented, observed);
   }
+});
+
+test("a failed popup save restores the saved switch and hint, then lets the user retry", async () => {
+  const elements = new Map(), writes = [];
+  const el = id => {
+    if (!elements.has(id)) elements.set(id, {
+      hidden: true,
+      setAttribute(name, value) { this[name] = value; },
+      addEventListener(event, handler) { this[event] = handler; },
+    });
+    return elements.get(id);
+  };
+  let changed;
+  load("popup.js", {
+    document: { documentElement: { lang: "en" }, getElementById: el, querySelector: el },
+    localizePage() {}, localizeWithGlyph(node, key) { node.key = key; }, t: key => key,
+    hasSiteAccess: async () => true,
+    loadSettings: async () => ({ consented: true, autoStart: true }),
+    onSettingsChanged: fn => { changed = fn; },
+    chrome: { storage: { sync: { set: ({ autoStart }) => new Promise((resolve, reject) => {
+      writes.push({ autoStart, resolve, reject });
+    }) } } },
+  });
+  await flush();
+  const toggle = el("autoStart");
+  const save = () => { toggle.checked = !toggle.checked; return toggle.change(); };
+  const failed = save();
+  assert.equal(writes[0].autoStart, false);
+  let blocked = false;
+  toggle.click({ preventDefault() { blocked = true; } });
+  assert.equal(blocked, true, "a second click waits for the first write");
+  writes[0].reject(new Error("write refused"));
+  await failed;
+  assert.equal(toggle.ariaDisabled, "false");
+  assert.equal(toggle.checked, true);
+  assert.equal(el("oneVideo").key, "popup_default_on");
+  assert.equal(el("saveError").hidden, false);
+
+  const retry = save();
+  writes[1].resolve();
+  await retry;
+  assert.equal(toggle.checked, false);
+  assert.equal(el("oneVideo").key, "popup_one_video");
+  assert.equal(el("saveError").hidden, true);
+
+  const again = save();
+  writes[2].reject(new Error("quota exceeded"));
+  await again;
+  assert.equal(toggle.checked, false, "the successful retry is now the saved value");
+  changed({ autoStart: true });
+  assert.equal(toggle.checked, true, "a change in another popup reaches this one too");
+  assert.equal(el("oneVideo").key, "popup_default_on");
+
+  const pending = save();
+  changed({ autoStart: false }); // this write reached storage
+  changed({ autoStart: true }); // another popup changed it again before the promise resolved
+  writes[3].resolve();
+  await pending;
+  assert.equal(toggle.checked, true, "a late success must not overwrite a newer saved value");
+  assert.equal(el("oneVideo").key, "popup_default_on");
 });
