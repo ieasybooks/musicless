@@ -94,12 +94,17 @@ function offerBack(tab) {
   $("open").hidden = videoTab !== null;
   $("doneText").hidden = videoTab !== null; // the one tab that matters is reloaded by the button
 }
-chrome.storage.session.get("videoTab").then(({ videoTab: tab }) => {
-  if (Number.isInteger(tab?.id)) chrome.tabs.get(tab.id).then(() => offerBack(tab), () => offerBack(null));
-});
-// Another video's button may request this same setup page.
+// A request or removal during either initial lookup supersedes its result.
+let targetChanged = false;
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "session" && "videoTab" in changes) offerBack(changes.videoTab.newValue);
+  if (area !== "session" || !("videoTab" in changes)) return;
+  targetChanged = true;
+  offerBack(changes.videoTab.newValue);
+});
+chrome.storage.session.get("videoTab").then(async ({ videoTab: tab }) => {
+  if (targetChanged || !Number.isInteger(tab?.id)) return;
+  const open = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!targetChanged) offerBack(open ? tab : null);
 });
 // The video's document reloads where it was; then its tab comes forward and this
 // page closes. A page that has since replaced that document is not reloaded. If
