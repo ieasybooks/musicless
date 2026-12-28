@@ -21,12 +21,13 @@ const samples = [];
 for (let minute = 1; minute <= minutes; minute++) {
   await sleep(60000);
   const s = await frameState(page);
-  const capture = await page.evaluate(() => window.__musiclessCaptureDebug?.().reduce((sum, stream) => sum + stream.bytes, 0) ?? null);
+  const capture = await page.evaluate(() => window.__musiclessCaptureDebug().reduce((sum, stream) => sum + stream.bytes, 0));
+  if (!Number.isFinite(capture) || !Number.isFinite(s.worker?.bytes)) throw new Error(`Missing audio memory reading at minute ${minute}`);
   const drift = s.drift.slice(-40);
   samples.push({
     minute, position_s: Math.round(s.currentTime), status: s.status, holds: s.holds, resyncs: s.resyncs,
-    max_drift_ms: Math.max(...drift.map(Math.abs)), capture_mb: capture === null ? null : +(capture / 2 ** 20).toFixed(1),
-    worker_mb: s.worker ? +(s.worker.bytes / 2 ** 20).toFixed(1) : null, ...memoryOfBrowser(browser),
+    max_drift_ms: Math.max(...drift.map(Math.abs)), capture_mb: +(capture / 2 ** 20).toFixed(1),
+    worker_mb: +(s.worker.bytes / 2 ** 20).toFixed(1), ...memoryOfBrowser(browser),
   });
   console.log(JSON.stringify(samples.at(-1)));
 }

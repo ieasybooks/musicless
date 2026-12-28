@@ -702,7 +702,7 @@ test("a chunk an earlier worker cut short at the stream's end is made again when
   w.send({ type: "replayed", streamId: 1 });
   await w.advance();
   assert.deepEqual(checked(w), [[1]], "the same audio, the same end");
-  w.feed(1, 3, { from: 15, header: false }); // not the end after all
+  w.feed(1, 3, { from: 5 * PASS_SECONDS, header: false }); // not the end after all
   await w.advance();
   assert.deepEqual(w.changed(), [[1]]);
 });
@@ -781,7 +781,7 @@ test("the last chunk made against an end that was not the end is made again", as
   w.answer();
   await w.advance();
   assert.equal(w.chunks(1).length, 1, "made with silence after 15 s");
-  w.feed(1, 3, { from: 15, header: false });
+  w.feed(1, 3, { from: 5 * PASS_SECONDS, header: false });
   await w.advance();
   assert.deepEqual(w.changed(), [[1]]);
 });

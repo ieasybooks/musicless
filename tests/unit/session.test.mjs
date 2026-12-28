@@ -246,8 +246,10 @@ test("a stream that closed and reopened under the same URL while the session sle
 
 test("a closed stream that is not the session's changes nothing", () => {
   const { session } = sessionSandbox();
+  const { workerId } = session;
   session.onCaptureClosed(99);
   assert.equal(session.streamId, 1);
+  assert.equal(session.workerId, workerId, "not started again");
   assert.equal(session.attached, true);
 });
 

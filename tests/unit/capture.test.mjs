@@ -332,6 +332,9 @@ function keptHeader(entries) {
   return Buffer.concat(appends.map((e) => Buffer.from(e.bytes)));
 }
 
+// Not deepEqual: its diff of a whole file against a header takes many gigabytes.
+const assertSameBytes = (kept, header) => assert.ok(kept.equals(header), `${kept.length} bytes kept, not the header's ${header.length}`);
+
 function appendIn(env, bytes, slices, mime = WEBM) {
   const mediaSource = new env.context.MediaSource();
   env.context.URL.createObjectURL(mediaSource);
@@ -350,7 +353,7 @@ test("before consent, an append holding a header and audio keeps only the header
     const env = sandbox({ consented: false });
     appendIn(env, bytes, [bytes.length], mime); // the whole file in one append
     const { entries, missed } = replay(env, 1);
-    assert.deepEqual(keptHeader(entries), Buffer.from(header));
+    assertSameBytes(keptHeader(entries), Buffer.from(header));
     assert.equal(missed, true, "its audio went by");
   }
 });
@@ -372,7 +375,7 @@ test("before the answer is known, an append holding a header and audio keeps onl
   const env = sandbox({ consented: null }); // storage has not answered yet
   appendIn(env, opus, [opus.length]);
   const { entries, missed } = replay(env, 1);
-  assert.deepEqual(keptHeader(entries), Buffer.from(INIT));
+  assertSameBytes(keptHeader(entries), Buffer.from(INIT));
   assert.equal(missed, true);
 });
 

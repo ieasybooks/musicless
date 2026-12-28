@@ -348,7 +348,7 @@ await step("Inline previews: muted, left alone", async () => {
   // In Firefox, YouTube may show no preview at all: then there is nothing to check.
   if (FIREFOX && !preview && frames === 0 && sessions.every((s) => !s.attached)) report.skip("Inline previews: muted, left alone", "YouTube played no inline preview");
   else report.record("Inline previews: muted, left alone",
-    !!preview && preview.muted && frames === 0 && sessions.every((s) => !s.attached),
+    !!preview && preview.muted && frames === 0 && sessions.length > 0 && sessions.every((s) => !s.attached),
     { preview, sessions: sessions.length, attached: sessions.filter((s) => s.attached).length, engine_frames: frames });
   await page.close();
 });
