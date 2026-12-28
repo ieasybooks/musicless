@@ -529,6 +529,41 @@ try {
     return states;
   });
 
+  await step("reduced motion keeps the corner button, play button, spinner and shortcut still", async () => {
+    await playerUI(page);
+    await emulateMedia(page, { "prefers-reduced-motion": "reduce" });
+    try {
+      const moving = await page.evaluate(() => {
+        const { session, host, control } = ui;
+        const found = [];
+        const check = selector => {
+          const el = host.querySelector(selector);
+          if (!el?.getClientRects().length) throw new Error(`Missing ${selector}`);
+          const style = getComputedStyle(el);
+          if (style.animationName !== "none" || style.transitionDuration.split(",").some(t => parseFloat(t) > 0)) found.push(selector);
+        };
+        Object.assign(session, { status: "blocked", on: true });
+        control.render();
+        check('.musicless-btn[data-place="corner"]');
+        check(".musicless-notice");
+        check(".musicless-notice__disc");
+        session.status = "starting";
+        control.render();
+        control.workingSince -= 1000;
+        control.render();
+        check(".musicless-spinner");
+        session.status = "on";
+        control.render();
+        control.flash();
+        check(".musicless-bezel");
+        host.classList.add("ytp-delhi-modern");
+        check(".musicless-bezel");
+        return found;
+      });
+      assert.deepEqual(moving, []);
+    } finally { await emulateMedia(page, { "prefers-reduced-motion": "" }); }
+  });
+
   await step("the welcome instruction's glyph stays visible in forced colors", async () => {
     await setSettings(browser, extensionId, { consented: true });
     await gotoExtensionPage(page, extensionId, "welcome.html");
