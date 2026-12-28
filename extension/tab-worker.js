@@ -47,10 +47,19 @@ function newStream(id) {
   return stream;
 }
 
-// A fingerprint of the audio a chunk is made from: its frames' times and bytes.
+const sameConfig = (a, b) => a === b || configKey(a) === configKey(b);
+
+// The same packets can sound different under another header (e.g. Opus gain).
+// Include the config once per run, even if the player repeats its header.
 function fingerprint(frames) {
   let hash = 0x811c9dc5;
-  for (const { time, data } of frames) {
+  let previous;
+  for (const { time, data, config } of frames) {
+    if (!sameConfig(config, previous)) {
+      const key = configKey(config);
+      for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 0x01000193);
+    }
+    previous = config;
     hash = Math.imul(hash ^ Math.round(time * 1e6), 0x01000193);
     for (let i = 0; i < data.length; i++) hash = Math.imul(hash ^ data[i], 0x01000193);
   }
@@ -58,7 +67,7 @@ function fingerprint(frames) {
 }
 
 const sameFrame = (a, b) => Math.abs(a.time - b.time) < 1e-4 && a.data.length === b.data.length &&
-  a.data.every((byte, i) => byte === b.data[i]);
+  a.data.every((byte, i) => byte === b.data[i]) && sameConfig(a.config, b.config);
 
 // Index of the first frame at or after `time` in a list sorted by time.
 function firstFrom(list, time) {
@@ -174,6 +183,8 @@ function check(stream) {
   if (changed.length) send({ type: "changed", streamId: stream.id, chunks: changed });
 }
 
+class UnsupportedCodec extends Error {}
+
 // Some builds (e.g. open-source Chromium) cannot decode AAC.
 function decodable(config) {
   if (typeof AudioDecoder === "undefined") return Promise.resolve(canWrap(config));
@@ -203,7 +214,7 @@ function onEntry(stream, entry) {
         stream.buffers.set(entry.bufferId, buffer);
       }
       // A new type keeps the buffer's audio; so does a buffer replayed again.
-      Object.assign(buffer, { mime: entry.mime, demuxer, checkedConfig: null });
+      Object.assign(buffer, { mime: entry.mime, demuxer });
     } catch {
       report(stream, "codec", "This video's audio format is not supported.");
     }
@@ -228,12 +239,6 @@ function onEntry(stream, entry) {
       return;
     }
     if (frames.length) {
-      const config = buffer.demuxer.config;
-      if (config !== buffer.checkedConfig) {
-        buffer.checkedConfig = config;
-        decodable(config).then((ok) => ok || report(stream, "codec", `This browser cannot decode this video's audio (${config.codec}).`));
-      }
-      for (const frame of frames) frame.config = config;
       invalidate(stream, addFrames(stream, buffer, frames));
     } else if (buffer.demuxer.unsupported) {
       report(stream, "codec", `This video's audio format (${buffer.demuxer.unsupported}) is not supported.`);
@@ -408,16 +413,15 @@ async function decode(frames, counts) {
 // The window's audio at 44.1 kHz, decoded in runs of one config (a quality
 // switch can change the format, even the sample rate, mid-window). Nothing is
 // decoded with a config this browser cannot decode.
-async function decodeWindow(stream, frames, windowStart) {
+async function decodeWindow(frames, windowStart) {
   const counts = { holes: 0, outputs: 0 };
   let out = null;
   for (let i = 0; i < frames.length;) {
     const config = frames[i].config;
     let j = i + 1;
-    while (j < frames.length && configKey(frames[j].config) === configKey(config)) j++;
+    while (j < frames.length && sameConfig(frames[j].config, config)) j++;
     if (!(await decodable(config))) {
-      report(stream, "codec", `This browser cannot decode this video's audio (${config.codec}).`);
-      throw new Error(`cannot decode ${config.codec}`);
+      throw new UnsupportedCodec(`This browser cannot decode this video's audio (${config.codec}).`);
     }
     for (const run of await decode(frames.slice(i, j), counts)) {
       const resampled = resample(run.channels, run.rate, run.start, windowStart, WINDOW_SAMPLES);
@@ -435,7 +439,7 @@ async function separate(stream, job) {
   const frames = stream.frames.slice(job.range[0], job.range[1] + 1); // before anything can change the list
   const print = fingerprint(frames);
   const windowStart = chunkStart(job.k);
-  const decoded = await decodeWindow(stream, frames, windowStart);
+  const decoded = await decodeWindow(frames, windowStart);
   signal.throwIfAborted();
   const [left, right] = decoded.channels;
   // Before the captured run (after a seek) and past the media's end the window
@@ -535,7 +539,9 @@ async function pump() {
           [vocals.left.buffer, vocals.right.buffer]);
       } catch (error) {
         if (streams.get(stream.id) !== stream || job.stale) continue;
-        if (error === job.abort.signal.reason) { // given up, not failed
+        // A seek can leave a codec check pending for a format the new position never uses.
+        const { signal } = job.abort;
+        if (error === signal.reason || (signal.aborted && error instanceof UnsupportedCodec)) {
           // Made later, if it is wanted again. The page plays the short one on, unless it dropped it too.
           if (made && stream.done.has(job.k)) stream.done.set(job.k, made);
           else stream.done.delete(job.k);
@@ -543,7 +549,8 @@ async function pump() {
         }
         // Its session fails closed and drops it; the other streams go on.
         stream.failed = true;
-        if (!stream.reported) send({ type: "error", streamId: stream.id, message: `Separation failed: ${error.message}` });
+        if (error instanceof UnsupportedCodec) report(stream, "codec", error.message);
+        else if (!stream.reported) send({ type: "error", streamId: stream.id, message: `Separation failed: ${error.message}` });
       } finally {
         current = null;
       }

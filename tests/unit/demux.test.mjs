@@ -82,6 +82,17 @@ test("fragmented MP4/AAC: frames, timestamps and decoder config", () => {
   assertContiguous(frames);
 });
 
+test("fragmented MP4: each packet keeps the header that preceded it in the append", () => {
+  const first = fixture("aac.mp4");
+  const second = first.slice();
+  const entry = Buffer.from(second).indexOf("mp4a");
+  assert.ok(entry > 0);
+  new DataView(second.buffer).setUint16(entry + 4 + 24, 48000); // sample entry rate
+  const { frames } = parse(MP4, Buffer.concat([first, second]));
+  assert.equal(frames[0].config.sampleRate, 44100);
+  assert.equal(frames.at(-1).config.sampleRate, 48000);
+});
+
 test("encrypted MP4 (Common Encryption) is reported as protected", () => {
   const { demuxer, frames } = parse('audio/mp4; codecs="opus"', fixture("encrypted.mp4"));
   assert.equal(demuxer.protected, true);

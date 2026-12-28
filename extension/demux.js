@@ -172,7 +172,7 @@ class WebmDemuxer {
         const data = bytes.slice(head + 3, end);
         if (!data.length) break;
         const time = ((this.clusterTime + relative) * this.scale) / 1e9 + offset;
-        addFrame(frames, { time, duration: opusPacketSeconds(data), data });
+        addFrame(frames, { time, duration: opusPacketSeconds(data), data, config: this.config });
         break;
       }
       default:
@@ -412,6 +412,7 @@ class Mp4Demuxer {
             time: (decodeTime - this.track.editSeconds * this.track.timescale) / this.track.timescale + offset,
             duration: duration / this.track.timescale,
             data: bytes.slice(dataPos, dataPos + size),
+            config: this.config,
           });
           decodeTime += duration;
           dataPos += size;
