@@ -466,6 +466,63 @@ test("ahead of the playhead a late start counts as part of the window; at the pl
   assert.ok(Math.abs(w.chunks(2)[0].validFrom - (start + 0.1)) < 0.002, "at the playhead: from where the audio starts");
 });
 
+test("a chunk past the audio is silent only after its end is known, and is dropped if more audio arrives", async () => {
+  const w = workerSandbox();
+  w.start();
+  w.ready();
+  w.stream(1);
+  const end = 3 * PASS_SECONDS;
+  const k = grid.chunkIndex(end) + 1;
+  w.want(1, [{ k, from: grid.chunkStart(k) }], { position: end - 0.5, duration: grid.chunkStart(k) + 0.05 });
+  w.entry(1, { kind: "end" });
+  await w.advance();
+  assert.equal(w.chunks(1).length, 0, "nothing captured yet");
+  w.feed(1, 9);
+  await w.advance();
+  assert.equal(w.chunks(1).length, 0, "more audio may come");
+  w.entry(1, { kind: "end" });
+  await w.advance();
+  assert.equal(w.runs().length, 0, "silence needs no model run");
+  assert.deepEqual(w.chunks(1).map((chunk) => [chunk.k, chunk.silent]), [[k, true]]);
+  w.feed(1, 9, { from: end, header: false }); // not the end after all
+  await w.advance();
+  assert.deepEqual(w.changed(), [[k]]);
+  w.entry(1, { kind: "end" });
+  await w.advance();
+  assert.equal(w.runs().length, 1, "the replacement contains audio");
+});
+
+test("audio ending exactly on a chunk boundary can leave a short silent tail without an end event", async () => {
+  const w = workerSandbox();
+  w.start();
+  w.ready();
+  w.stream(1);
+  const start = grid.chunkStart(1);
+  w.addRaw(1, [{ time: start - 0.02, duration: 0.02, data: new Uint8Array([1]) }]);
+  w.want(1, [{ k: 1, from: start }], { position: start, duration: start + 0.1 });
+  await w.advance();
+  assert.equal(w.chunks(1)[0].silent, true);
+  assert.equal(w.chunks(1)[0].validFrom, start);
+  assert.equal(w.chunks(1)[0].cut, start);
+});
+
+test("an end event does not turn audio evicted by the byte cap into a silent tail", async () => {
+  const w = workerSandbox({ safari: true });
+  w.start();
+  w.ready();
+  w.stream(1);
+  const start = grid.chunkStart(1);
+  w.addRaw(1, [0, start].map((time) => ({ time, duration: 0.02, data: new Uint8Array(9 * 2 ** 20) })));
+  w.entry(1, { kind: "end" });
+  w.want(1, [{ k: 1, from: start }], { position: start, duration: start + 0.1 });
+  await w.advance();
+  assert.equal(w.held(1).frames, 1);
+  assert.equal(w.chunks(1).length, 0);
+  w.addRaw(1, [{ time: start, duration: 0.02, data: new Uint8Array([1]) }]);
+  await w.advance();
+  assert.equal(w.runs().length, 1, "the player supplied the missing audio again");
+});
+
 test("audio appended after the end reopens the stream", async () => {
   const w = workerSandbox();
   w.start();

@@ -68,26 +68,26 @@ export class PlaybackIntent {
   release() {
     if (this.disposed || !this.held) return;
     this.held = false;
+    // A seek can finish the video during a hold. play() would start it over.
+    if (this.video.ended) this.wantsPlay = false;
     this._mark();
     if (this.wantsPlay && this.video.paused) this._command("play");
   }
 
   // The browser itself paused or played the video: back to what the user wants.
   restore() {
-    if (this.disposed || this.held || this.video.paused !== this.wantsPlay) return;
+    if (this.disposed || this.held || this.video.ended || this.video.paused !== this.wantsPlay) return;
     this._command(this.wantsPlay ? "play" : "pause");
   }
 
-  dispose({ restore = false } = {}) {
+  dispose() {
     if (this.disposed) return;
     this.disposed = true;
     this.video.removeEventListener("musicless:playback-intent", this._onIntent);
     this.video.removeEventListener("play", this._onPlay);
     this.video.removeEventListener("pause", this._onPause);
     delete this.video.dataset.musiclessPlaybackTrack;
-    const resume = restore && this.held && this.wantsPlay;
     this.held = false;
     this._mark();
-    if (resume && this.video.paused) this._command("play");
   }
 }

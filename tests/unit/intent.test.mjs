@@ -54,7 +54,7 @@ test("holding an initially paused video never claims a wish to play", async () =
   const intent = new PlaybackIntent(video, (playing) => changes.push(playing));
   intent.hold();
   intent.release();
-  intent.dispose({ restore: true });
+  intent.dispose();
   await flush();
   assert.equal(video.paused, true);
   assert.equal(video.playCalls, 0);
@@ -74,6 +74,16 @@ test("a page pause during a hold cancels the automatic resume", async () => {
   assert.equal(video.paused, true);
   assert.equal(video.playCalls, 0);
   assert.deepEqual(changes, [false]);
+  intent.dispose();
+});
+
+test("restoring playback when the page becomes visible leaves an ended video alone", () => {
+  const MediaElement = mediaClass();
+  const video = new MediaElement();
+  const intent = new PlaybackIntent(video);
+  video.ended = video.paused = true; // before the queued pause event arrives
+  intent.restore();
+  assert.equal(video.playCalls, 0);
   intent.dispose();
 });
 
@@ -120,9 +130,10 @@ test("native controls keep working without the bridge", async () => {
   await flush();
   assert.equal(intent.wantsPlay, true);
   assert.equal(video.paused, true);
-  intent.dispose({ restore: true });
+  intent.release();
   await flush();
-  assert.equal(video.paused, false, "disposing with restore resumes a held video the user wanted playing");
+  assert.equal(video.paused, false, "the end of the hold resumes a video the user wanted playing");
+  intent.dispose();
 });
 
 test("a hold puts back the attribute the page bridge needs", async () => {
@@ -173,7 +184,7 @@ test("no mark once the user pauses during a hold, or when the hold ends", async 
   const other = new MediaElement();
   const held = new PlaybackIntent(other);
   held.hold();
-  held.dispose({ restore: true });
+  held.dispose();
   assert.equal(other.dataset.musiclessPlaybackHeld, undefined);
 });
 
