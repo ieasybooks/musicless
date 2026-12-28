@@ -98,10 +98,16 @@ clock time and the video's media time at that moment). The video's clock is
 checked four times a second: drift beyond 45 ms re-anchors at once, and a
 steady offset beyond 15 ms for two seconds re-anchors too (at most every 20 s;
 an anchor taken just before the audio device restarts can be a little early).
-A clock that stops (stall, buffering) stops the voices, a paused or reset video
-never has audio scheduled, and a rate change re-anchors at the new speed with
-SoundTouch keeping the pitch. The stretched voice is made from where playback
-is, in slices of about 0.4 s from one continuous stretch: the first 0.75 s at
+A clock that stops (stall, buffering) stops the voices. Firefox can report
+`playing` while the picture and sound are still frozen. After a stall, Musicless
+waits for the video clock to move or the element's audio to return, whichever
+happens first. A temporary Web Audio analyser checks for sound without playing
+the original track. If neither returns within 400 ms, the analyser disconnects
+and the session waits for the clock to move.
+
+A paused or reset video never has audio scheduled. A rate change re-anchors
+at the new speed with SoundTouch keeping the pitch. The stretched voice is
+made from the playhead in slices of about 0.4 s. The first 0.75 s is made at
 once, so a speed change goes straight to the voice at its own pitch, then up
 to 2.5 s ahead, a little each tick. Neighbouring slices share
 6 ms, crossfaded, so they join without a seam. Each playback run fades

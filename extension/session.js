@@ -11,7 +11,7 @@
 // Until the user turns Musicless on (settings.consented), a session only shows
 // "setup": it reads no audio and leaves the video alone.
 
-import { IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
+import { IN_FIREFOX, IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
 import { chunkIndex, chunkStart, OVERLAP_SAMPLES, RATE } from "./grid.js";
 import { createFailure } from "./failures.js";
 import { reloadPage } from "./navigation.js";
@@ -93,6 +93,7 @@ export class Session {
     this.sources = new Map(); // k -> AudioBufferSourceNode, or a StretchedPlayback (stretch.js)
     this.requested = null; // the last request sent to the worker
     this.anchor = null;
+    this.buffering = null; // Firefox: the position where the video stopped for data
     this.sourceUrl = null;
     this.streamId = null; // the captured stream
     this.workerId = null; // the worker's copy of it, while attached
@@ -133,9 +134,10 @@ export class Session {
     });
     on("pause", () => this.stopAll());
     on("ratechange", () => this.resync());
-    on("waiting", () => this.stopAll()); // the video is buffering: its clock stops
+    on("waiting", () => this.stopAll({ buffering: true })); // the video is buffering: its clock stops
     on("timeupdate", () => {
       if (video.currentTime !== this.lastClock) this.noteClock();
+      if (this.buffering && video.readyState >= 3 && video.currentTime !== this.buffering.media) this.resync();
     });
     on("volumechange", () => {
       this.applyVolume();
@@ -429,7 +431,10 @@ export class Session {
   }
 
   // Stop everything scheduled, with a few milliseconds of fade instead of a click.
-  stopAll({ keepClock = false } = {}) {
+  stopAll({ keepClock = false, buffering = false } = {}) {
+    this.buffering?.cancel?.();
+    this.buffering = buffering && IN_FIREFOX && (this.anchor || this.buffering) && !this.video.paused && !this.video.seeking
+      ? { media: this.video.currentTime } : null;
     if (this.sources.size) {
       this.trace({ e: "stop", n: this.sources.size });
       const bus = this.bus;
@@ -459,9 +464,38 @@ export class Session {
     this.lastClockChange = performance.now();
   }
 
-  resync() {
-    this.stopAll({ keepClock: true });
+  // After buffering Firefox can fire playing while the video is still frozen.
+  // The element's audio can return a frame before currentTime moves. Listen
+  // for it without sending it to the speakers. Silence uses the clock instead.
+  waitForPlayback(wait) {
+    const { ctx, element } = this.graph;
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 1024;
+    const samples = new Float32Array(meter.fftSize);
+    element.connect(meter);
+    this.noteClock();
+    const timer = setInterval(() => {
+      meter.getFloatTimeDomainData(samples);
+      if (this.video.currentTime !== wait.media || samples.some((sample) => sample !== 0)) {
+        this.resync({ soundReturned: true });
+      } else if (performance.now() - this.lastClockChange > STALL_MS) {
+        this.stopAll({ buffering: true }); // still frozen: leave it to timeupdate
+      }
+    }, 8);
+    wait.cancel = () => {
+      clearInterval(timer);
+      element.disconnect(meter);
+    };
+  }
+
+  resync({ soundReturned = false } = {}) {
     const video = this.video;
+    const wait = this.buffering;
+    if (wait && this.attached && !soundReturned && !video.paused && !video.seeking && video.currentTime === wait.media) {
+      if (!wait.cancel && video.readyState >= 3) this.waitForPlayback(wait);
+      return;
+    }
+    this.stopAll({ keepClock: true });
     if (!this.on || this.failure || !this.attached || video.paused || video.seeking || video.readyState < 3) return;
     this.noteClock();
     if (DEBUG) this.stats.resyncs++;
@@ -730,11 +764,11 @@ export class Session {
     // whatever events did or did not fire, a paused or empty video gets no audio.
     const now = performance.now();
     if (video.currentTime !== this.lastClock) this.noteClock();
-    if (this.sources.size && (video.paused || video.readyState < 2)) this.stopAll();
+    if (video.paused && (this.sources.size || this.buffering)) this.stopAll();
     const stalled = !video.paused && (video.readyState < 3 || now - this.lastClockChange > STALL_MS);
     if (stalled) {
       if (this.sources.size) this.trace({ e: "stall" });
-      this.stopAll();
+      this.stopAll({ buffering: true });
     } else if (!video.paused && !video.seeking) {
       if (!this.anchor || this.anchor.context !== this.graph.ctx) this.resync();
       else {

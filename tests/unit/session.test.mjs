@@ -31,8 +31,9 @@ class Video extends EventTarget {
   }
 }
 
-function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, slowScripts = false, reloadsTab = true, document = { hidden: false, readyState: "loading" } } = {}) {
+function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, firefox = false, slowScripts = false, reloadsTab = true, document = { hidden: false, readyState: "loading" } } = {}) {
   let now = 1000;
+  const intervals = new Set();
   const param = () => ({ value: 1, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} });
   const started = [];
   const makeContext = () => {
@@ -84,7 +85,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
   };
   const env = {
     ...grid, PlaybackIntent,
-    IN_SAFARI: safari,
+    IN_SAFARI: safari, IN_FIREFOX: firefox,
     isMuted: (v) => (safari && v.dataset.musiclessUserMuted !== undefined ? v.dataset.musiclessUserMuted === "1" : v.muted),
     setOriginalAudible,
     originalGain: (g) => g?.original.gain.value ?? null,
@@ -122,8 +123,8 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
         sendMessage: async (message) => { (env.messages ??= []).push(message); return reloadsTab; },
       },
     },
-    setInterval: () => 0,
-    clearInterval() {},
+    setInterval(fn) { intervals.add(fn); return fn; },
+    clearInterval(fn) { intervals.delete(fn); },
     setTimeout: () => 0,
     location: {
       hostname: "www.youtube.com", pathname: "/watch", href: "https://www.youtube.com/watch?v=abc",
@@ -165,6 +166,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
   return {
     session, video, capture, engine, ctx, graph, env, started, reloads,
     advance(ms) { now += ms; },
+    poll() { for (const fn of [...intervals]) if (fn !== session.timer) fn(); },
   };
 }
 
@@ -431,6 +433,100 @@ test("after Retry, a late error or chunk for the earlier attachment does not rea
   assert.equal(session.chunks.size, 0);
   engine.deliver({ ...chunk(0), streamId: session.workerId });
   assert.equal(session.chunks.size, 1);
+});
+
+// Firefox can fire playing with the picture and the element's own sound
+// still frozen. Drive both independently of the Web Audio clock.
+function afterStall({ firefox = true, event = true } = {}) {
+  const sandbox = sessionSandbox({ firefox });
+  const { session, ctx, graph, video, engine, started, advance } = sandbox;
+  const meters = new Set();
+  let signal = 0;
+  ctx.createAnalyser = () => ({ fftSize: 32, getFloatTimeDomainData(samples) { samples[0] = signal; } });
+  graph.element.connect = (node) => meters.add(node);
+  graph.element.disconnect = (node) => assert.ok(meters.delete(node));
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  assert.ok(started.length, "ordinary play starts immediately");
+  started.length = 0;
+  video.readyState = event ? 2 : 1;
+  if (event) video.dispatchEvent(new Event("waiting"));
+  advance(2600);
+  ctx.currentTime += 2.6;
+  session.tick();
+  video.readyState = 3;
+  video.dispatchEvent(new Event("playing"));
+  return { ...sandbox, meters, sound() { signal = 0.1; } };
+}
+
+test("Firefox waits for sound after buffering even across ticks, preserving the start of the voice", () => {
+  const { session, video, started, ctx, advance, meters, sound, poll } = afterStall();
+  advance(110);
+  ctx.currentTime += 0.11;
+  session.tick();
+  video.dispatchEvent(new Event("playing"));
+  poll();
+  assert.equal(started.length, 0, "no voice ahead of the frozen video");
+  assert.equal(meters.size, 1);
+  sound();
+  poll();
+  assert.equal(started.length, 1);
+  assert.equal(started[0].offset, video.currentTime + 0.01);
+  assert.equal(started[0].when, ctx.currentTime + 0.01);
+  assert.equal(meters.size, 0);
+  video.currentTime += 0.043;
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(started.length, 1, "no second start on the first video frame");
+});
+
+test("a silent Firefox video resumes on clock movement even when timers are throttled", () => {
+  const { video, started, meters } = afterStall();
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(started.length, 0);
+  video.currentTime += 0.043;
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(started.length, 1);
+  assert.equal(started[0].offset, video.currentTime + 0.01);
+  assert.equal(meters.size, 0);
+});
+
+test("a Firefox stall detected by a tick also waits and resumes at the new speed", () => {
+  const { session, video, started, meters, poll } = afterStall({ event: false });
+  video.playbackRate = 1.5;
+  video.preservesPitch = false;
+  video.dispatchEvent(new Event("ratechange"));
+  assert.equal(started.length, 0);
+  video.currentTime += 0.064;
+  poll();
+  assert.equal(started.length, 1);
+  assert.equal(started[0].source.playbackRate.value, 1.5);
+  assert.equal(meters.size, 0);
+  assert.equal(session.graph.original.gain.value, 0);
+});
+
+test("Firefox cancels its post-buffer check when playback stops or stays frozen", () => {
+  for (const action of ["pause", "seeking", "emptied", "turnOff", "dispose", "frozen"]) {
+    const { session, video, started, meters, poll, sound, advance } = afterStall();
+    if (action === "frozen") {
+      advance(500);
+      poll();
+    } else if (action === "dispose" || action === "turnOff") session[action]();
+    else {
+      if (action === "pause") video.paused = true;
+      if (action === "seeking") video.seeking = true;
+      if (action === "emptied") video.src = video.currentSrc = "";
+      video.dispatchEvent(new Event(action));
+    }
+    assert.equal(meters.size, 0, action);
+    sound();
+    poll();
+    assert.equal(started.length, 0, action);
+  }
+});
+
+test("other browsers still start the voice on playing after a stall", () => {
+  const { started, meters } = afterStall({ firefox: false });
+  assert.equal(meters.size, 0);
+  assert.equal(started.length, 1);
 });
 
 // A speed change at the playhead.
