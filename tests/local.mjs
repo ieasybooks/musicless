@@ -320,12 +320,17 @@ for (const variant of VARIANTS) {
   });
 
   // The page switches to another audio track (another language): the voice follows it.
-  // At 25 s, where both tracks have voice for the next half minute (vlog has
-  // stretches of music alone, e.g. 105-114 s, where a recording proves nothing).
-  const other = SET === "vlog" ? "synth" : "vlog";
-  if (existsSync(`${MEDIA}/${other}/${variant}/player.json`)) await step(`${tag} another audio track: the voice follows it`, async () => {
-    await seek(page, 25);
-    await settled(page, "at 25 s with the next chunk ready");
+  // CI builds long for WebM. Keep the vlog option for MP4 and local runs.
+  const choices = SET === "synth" ? ["long", "vlog"] : ["synth"];
+  const other = choices.find(set => existsSync(`${MEDIA}/${set}/${variant}/player.json`));
+  if (!other) report.skip(`${tag} another audio track: the voice follows it`, `no second ${variant} track`);
+  else await step(`${tag} another audio track: the voice follows it`, async () => {
+    // With the old voice ready well past the recording: it would be heard if it stayed.
+    await pause(page);
+    const at = other === "long" ? 150 : 25; // long and synth share the first two minutes
+    await seek(page, at);
+    await waitFor(page, s => Math.abs(s.currentTime - at) < 1 && s.ahead >= 24, { label: `at ${at} s with 24 s ready` });
+    await play(page);
     await page.evaluate((other) => window.switchAudio(other), other);
     source = `${MEDIA}/${other}/${variant}/audio.${variant.startsWith("webm") ? "webm" : "mp4"}`;
     await sleep(6000);
@@ -333,7 +338,7 @@ for (const variant of VARIANTS) {
     const before = await settled(page, "the other track with the next chunk ready");
     const a = await listen(page, `${variant}-other-track`, 12);
     const after = await frameState(page);
-    report.record(`${tag} another audio track: the voice follows it`, good(a), { settle_ms: 6000 + ms, holds: after.holds - before.holds, ...a });
+    report.record(`${tag} another audio track: the voice follows it`, good(a), { other, settle_ms: 6000 + ms, holds: after.holds - before.holds, ...a });
     source = audioFile(variant);
   });
 
@@ -685,6 +690,7 @@ async function failsClosed(name, query, variant, expectReason) {
   });
 }
 if (h264) await failsClosed("plain MP4 file: fails closed until the user chooses", "", "progressive", "source");
+else report.skip("plain MP4 file: fails closed until the user chooses", "this browser has no H.264");
 await failsClosed("copy-protected (ClearKey) audio: fails closed", "", "drm", "protected");
 await failsClosed("Media Source hidden in another frame: fails closed", "&realm=frame", BASE, "uncaptured");
 if (workerMedia) await failsClosed("Media Source in a worker (srcObject): fails closed", "&worker=1", BASE, "source");
@@ -876,6 +882,7 @@ if (h264) await step("muxed fMP4 appended in 200 KB slices", async () => {
   report.record("muxed fMP4 appended in 200 KB slices", good(a), { first_audio_ms: ms, ...a });
   await page.close();
 });
+else report.skip("muxed fMP4 appended in 200 KB slices", "this browser has no H.264");
 
 if (h264) await step("muxed fMP4 appended in 7 KB slices", async () => {
   source = `${MEDIA}/${SET}/muxed/audio.mp4`;
@@ -886,6 +893,7 @@ if (h264) await step("muxed fMP4 appended in 7 KB slices", async () => {
   report.record("muxed fMP4 appended in 7 KB slices", good(a), { first_audio_ms: ms, ...a });
   await page.close();
 });
+else report.skip("muxed fMP4 appended in 7 KB slices", "this browser has no H.264");
 
 if (!QUICK && h264) await step("muxed fMP4 with a timestamp gap (known edge case)", async () => {
   source = `${MEDIA}/${SET}/muxed-gap/audio.mp4`;
@@ -900,6 +908,7 @@ if (!QUICK && h264) await step("muxed fMP4 with a timestamp gap (known edge case
     { note: "informational: the file's first AAC packet is stretched over the video's B-frame delay", ...a });
   await page.close();
 });
+else if (!QUICK) report.skip("muxed fMP4 with a timestamp gap (known edge case)", "this browser has no H.264");
 
 await step("page autoplays before any click (the browser's own autoplay policy)", async () => {
   // A separate browser that enforces the real policy: sound needs a user gesture.
