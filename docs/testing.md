@@ -116,6 +116,15 @@ each block was heard) and output while the video is silent. Its offline
 references are cached next to the media, keyed by the model and
 `reference.py`, so the first run after either changes is slower.
 
+At normal speed, both playhead progress and time with sound must exceed
+half the recording length.
+Where the reference has at least 100 ms of music alone, the median level must
+fall by at least 15 dB there. The stall test also requires at least a second
+without sound or playhead progress. Gap detection allows 50 ms to resume
+after at least 50 ms of silence.
+Sync uses normalized correlation and checks a final overlapping window when
+the earlier windows contain no speech.
+
 It covers starting by itself, seeking (into new audio, into the chunks kept
 ahead of and behind the playhead, and quick seeks one after another), stalls,
 pausing (including during a hold), speed changes, volume, fullscreen, the

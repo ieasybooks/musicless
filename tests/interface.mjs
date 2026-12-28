@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  bringToFront, closes, emulateMedia, extensionUrl, frameState, gotoExtensionPage, launch, newPage, Report, setSettings, sleep, until, waitFor,
+  bringToFront, closes, emulateMedia, extensionUrl, FIREFOX, frameState, gotoExtensionPage, launch, newPage, Report, setSettings, sleep, until, waitFor,
   waitForExtensionPage, WORK,
 } from "./harness.mjs";
 import { serve } from "./serve.mjs";
@@ -131,8 +131,10 @@ try {
       await page.goBack({ waitUntil: "load" });
       await sleep(800);
       assert.equal(navigations, 1, "no reload should be left queued for the old document");
-      return { replacementReloaded: false, draftPreserved: true, receiverInReplacement: hostname === "127.0.0.1",
-        restoredFromCache: await page.evaluate(() => window.restoredFromCache === true), delayedReload: false };
+      const restoredFromCache = await page.evaluate(() => window.restoredFromCache === true);
+      // A new document has nothing queued. Firefox does not keep this page, so there only the first half counts.
+      assert(restoredFromCache || FIREFOX, "the old document must be back from the cache");
+      return { replacementReloaded: false, draftPreserved: true, receiverInReplacement: hostname === "127.0.0.1", restoredFromCache, delayedReload: false };
     }));
   }
 
