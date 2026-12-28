@@ -31,6 +31,8 @@ const HOLD_LIMIT_MS = 30000;
 const GUARDED_MS = 4000; // Safari: still no audio this long into a hold, check for Enhanced Security mode
 const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not come: offer the button
 const UNKNOWN_SOURCE_MS = 2000;
+const FADE_IN_SECONDS = 0.01;
+const SCHEDULE_LEAD = 0.010; // seconds of headroom when starting a voice
 const STALL_MS = 400; // playing, but the clock has not moved for this long
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
 const MAX_AUDIO_RESTARTS = 2; // fail closed if restarted contexts stay frozen
@@ -450,10 +452,21 @@ export class Session {
       const busCtx = bus.context;
       if (busCtx.state !== "closed") {
         const now = busCtx.currentTime;
-        bus.gain.setTargetAtTime(0, now, FADE_SECONDS);
+        const stopAt = now + 8 * FADE_SECONDS;
+        // Firefox can freeze a frame ahead of the voice. Finish that audio
+        // within the existing stop window before fading at the playhead.
+        const behind = this.buffering && this.anchor?.rate === 1 && this.anchor.context === busCtx
+          ? this.buffering.media - (this.anchor.media + now - this.anchor.ctx) : 0;
+        if (behind > FADE_SECONDS && behind <= DRIFT_LIMIT && now - this.anchor.ctx >= SCHEDULE_LEAD + FADE_IN_SECONDS) {
+          const end = Math.min(now + behind, stopAt);
+          bus.gain.setValueAtTime(1, end - FADE_SECONDS);
+          bus.gain.linearRampToValueAtTime(0, end);
+        } else {
+          bus.gain.setTargetAtTime(0, now, FADE_SECONDS);
+        }
         for (const source of this.sources.values()) {
           try {
-            source.stop(now + 8 * FADE_SECONDS);
+            source.stop(stopAt);
           } catch {
             // already stopped
           }
@@ -519,10 +532,17 @@ export class Session {
     if (DEBUG) this.stats.resyncs++;
     this.recentDrift = [];
     this.trace({ e: "resync", rate: video.playbackRate });
-    this.anchor = { context: this.graph.ctx, ctx: this.graph.ctx.currentTime, media: video.currentTime, rate: video.playbackRate };
-    const k = chunkIndex(video.currentTime);
+    // Firefox can report the first frame just before the audio. Reserve
+    // the usual scheduling lead in real time, without skipping any of
+    // the word at the frozen position. A later frame uses the live clock.
+    const resume = wait && video.playbackRate === 1 && video.currentTime >= wait.media &&
+      video.currentTime - wait.media <= DRIFT_STEADY;
+    const media = resume ? wait.media : video.currentTime;
+    const ctx = this.graph.ctx;
+    this.anchor = { context: ctx, ctx: ctx.currentTime + (resume ? SCHEDULE_LEAD : 0), media, rate: video.playbackRate };
+    const k = chunkIndex(media);
     // Inside a crossfade the previous chunk's tail is still audible.
-    for (let i = chunkIndex(Math.max(0, video.currentTime - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i);
+    for (let i = chunkIndex(Math.max(0, media - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i);
   }
 
   schedule(k) {
@@ -535,7 +555,7 @@ export class Session {
     // Like the page's own audio, keep the voice's pitch when sped up or slowed down.
     const stretched = rate !== 1 && this.video.preservesPitch !== false;
     const ctx = this.graph.ctx;
-    const now = ctx.currentTime + 0.01;
+    const now = ctx.currentTime + SCHEDULE_LEAD;
     // Before validFrom the chunk holds no captured audio: it starts there.
     const lead = Math.max(0, chunk.validFrom - chunkStart(k)) / rate;
     let when = this.anchor.ctx + (chunkStart(k) - this.anchor.media) / rate + lead;
@@ -550,7 +570,7 @@ export class Session {
       // Each playback run fades in, so re-anchoring crossfades instead of cutting.
       this.bus = ctx.createGain();
       this.bus.gain.setValueAtTime(0, when);
-      this.bus.gain.linearRampToValueAtTime(1, when + 0.01);
+      this.bus.gain.linearRampToValueAtTime(1, when + FADE_IN_SECONDS);
       this.bus.connect(this.graph.output);
     }
     let source;

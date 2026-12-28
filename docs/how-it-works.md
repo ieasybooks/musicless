@@ -103,8 +103,14 @@ A clock that stops (stall, buffering) stops the voices. Firefox can report
 a stall or a hold, Musicless waits for the video clock to move or the
 element's audio to return, whichever happens first. A temporary Web Audio
 analyser checks for sound without playing the original track. If neither
-returns within 400 ms, the analyser disconnects
-and the session waits for the clock to move.
+returns within 400 ms, the analyser disconnects and the session waits
+for the clock to move.
+
+At normal speed Firefox can stop the picture a few milliseconds ahead of
+the voice. Musicless finishes that speech within its usual 32 ms stop
+window. If sound returns before the playhead advances more than 15 ms,
+the voice starts at the frozen position. The usual 10 ms for scheduling
+come from the audio clock, leaving those first samples intact.
 
 A paused or reset video never has audio scheduled. A rate change re-anchors
 at the new speed with SoundTouch keeping the pitch. The stretched voice is

@@ -56,7 +56,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
             if (dest?.context && dest.context !== c) throw new Error("InvalidAccessError: mismatched AudioContext");
           },
           disconnect() {},
-          stop() {},
+          stop(when = 0) { this.stopped = when; },
           start: (when, offset) => started.push({ source, when, offset }),
         };
         return source;
@@ -493,7 +493,8 @@ for (const prepared of [true, false]) {
     poll();
     assert.equal(meters, 0);
     assert.equal(started.length, 1);
-    assert.equal(started[0].when, 0.074);
+    assert.equal(started[0].when, ctx.currentTime + 0.01);
+    assert.equal(started[0].offset, 0, "the first audio sample is included");
     assert.equal(graph.original.gain.value, 0);
     video.currentTime = 0.043;
     video.dispatchEvent(new Event("timeupdate"));
@@ -519,7 +520,7 @@ test("Firefox also waits after seeking into ready audio without a hold", () => {
   ctx.currentTime += 0.064;
   poll();
   assert.equal(started.length, 2);
-  assert.equal(started[1].offset, 4.01);
+  assert.ok(Math.abs(started[1].offset - 4) < 1e-8);
   assert.equal(meters.size, 0);
 });
 
@@ -535,12 +536,63 @@ test("Firefox waits for sound after buffering even across ticks, preserving the 
   sound();
   poll();
   assert.equal(started.length, 1);
-  assert.equal(started[0].offset, video.currentTime + 0.01);
+  assert.ok(Math.abs(started[0].offset - video.currentTime) < 1e-8);
   assert.equal(started[0].when, ctx.currentTime + 0.01);
   assert.equal(meters.size, 0);
   video.currentTime += 0.043;
   video.dispatchEvent(new Event("timeupdate"));
   assert.equal(started.length, 1, "no second start on the first video frame");
+});
+
+test("Firefox fades at the frozen playhead without extending the stop window", () => {
+  const { session, video, ctx, poll, sound, started, meters } = afterStall();
+  sound();
+  poll();
+  ctx.currentTime += 1;
+  video.currentTime += 1.032; // the picture stopped 32 ms ahead of the voice
+  const fades = [];
+  session.bus.gain.linearRampToValueAtTime = (gain, when) => fades.push([gain, when]);
+  video.readyState = 2;
+  video.dispatchEvent(new Event("waiting"));
+  assert.equal(fades.length, 1);
+  assert.equal(fades[0][0], 0);
+  assert.ok(Math.abs(fades[0][1] - ctx.currentTime - 0.032) < 1e-6);
+  assert.ok(started[0].source.stopped <= ctx.currentTime + 0.032);
+  ctx.currentTime += 3;
+  video.readyState = 3;
+  video.dispatchEvent(new Event("playing"));
+  poll();
+  assert.equal(meters.size, 0);
+  assert.equal(started.length, 2);
+  assert.ok(Math.abs(started[1].offset - video.currentTime) < 1e-8);
+});
+
+test("Firefox never holds a fade open for a pause, a seek or a large clock error", () => {
+  for (const action of ["pause", "seek", "large drift", "still fading in"]) {
+    const { session, video, ctx, poll, sound, started } = afterStall();
+    sound();
+    poll();
+    const elapsed = action === "still fading in" ? 0.005 : 1;
+    ctx.currentTime += elapsed;
+    video.currentTime += elapsed + (action === "large drift" ? 0.1 : 0.021);
+    let fadeAt;
+    session.bus.gain.setTargetAtTime = (_, when) => { fadeAt = when; };
+    video.paused = action === "pause";
+    video.seeking = action === "seek";
+    video.dispatchEvent(new Event(video.paused ? "pause" : video.seeking ? "seeking" : "waiting"));
+    assert.equal(fadeAt, ctx.currentTime, action);
+    assert.ok(started[0].source.stopped <= ctx.currentTime + 0.032);
+  }
+});
+
+test("Firefox keeps the first samples when the clock moves by a single audio block", () => {
+  const { ctx, video, started, poll } = afterStall();
+  const frozen = video.currentTime;
+  video.currentTime += 512 / 48000;
+  poll();
+  assert.equal(started.length, 1);
+  assert.equal(started[0].when, ctx.currentTime + 0.01);
+  assert.ok(Math.abs(started[0].offset - frozen) < 1e-8);
 });
 
 test("a silent Firefox video resumes on clock movement even when timers are throttled", () => {
