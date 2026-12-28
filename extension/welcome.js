@@ -94,26 +94,37 @@ function offerBack(tab) {
   $("open").hidden = videoTab !== null;
   $("doneText").hidden = videoTab !== null; // the one tab that matters is reloaded by the button
 }
-chrome.storage.session.get("videoTab").then(({ videoTab: tab }) => {
-  if (Number.isInteger(tab?.id)) chrome.tabs.get(tab.id).then(() => offerBack(tab), () => offerBack(null));
-});
-// Another video's button may request this same setup page.
+// A request or removal during either initial lookup supersedes its result.
+let targetChanged = false;
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "session" && "videoTab" in changes) offerBack(changes.videoTab.newValue);
+  if (area !== "session" || !("videoTab" in changes)) return;
+  targetChanged = true;
+  offerBack(changes.videoTab.newValue);
+});
+chrome.storage.session.get("videoTab").then(async ({ videoTab: tab }) => {
+  if (targetChanged || !Number.isInteger(tab?.id)) return;
+  const open = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!targetChanged) offerBack(open ? tab : null);
 });
 // The video's document reloads where it was; then its tab comes forward and this
 // page closes. A page that has since replaced that document is not reloaded. If
 // the tab is gone, this page stays, and offers YouTube instead of the way back.
 $("back").addEventListener("click", async () => {
-  const { id, frameId, documentId } = videoTab;
+  const target = videoTab;
+  if (!target) return;
+  const { id, frameId, documentId } = target;
   // Both IDs matter on Chrome/Firefox: a document alone can still be in the
   // Back/Forward cache. Safari rejects specifying both frameId and documentId.
   const options = IN_SAFARI ? { documentId } : { frameId, documentId };
   await chrome.tabs.sendMessage(id, { type: "reload" }, options).catch(() => {});
+  // A different video can request this same page while the first one replies.
+  if (videoTab !== target) return;
+  offerBack(null);
   await chrome.storage.session.remove("videoTab");
+  if (videoTab) return;
   const tab = await chrome.tabs.update(id, { active: true }).catch(() => null);
-  if (!tab) return;
+  if (!tab || videoTab) return;
   await chrome.windows?.update?.(tab.windowId, { focused: true });
   const self = await chrome.tabs.getCurrent();
-  if (self) await chrome.tabs.remove(self.id);
+  if (self && !videoTab) await chrome.tabs.remove(self.id);
 });

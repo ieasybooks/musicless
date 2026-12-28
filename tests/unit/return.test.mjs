@@ -72,7 +72,8 @@ test("setup remembers the requesting frame and document as well as its tab", asy
 });
 
 // The welcome page opened from a video's button: tab 7, frame 12, document "doc-1".
-async function fromVideo(base) {
+async function fromVideo(base, { read, getTab } = {}) {
+  let changed;
   const handlers = {}, elements = new Map(), sent = [], activated = [], forgotten = [], closed = [];
   let reachable = true, open = true;
   const el = (id) => ({
@@ -97,11 +98,11 @@ async function fromVideo(base) {
       runtime: { getURL: (file) => base + file },
       storage: {
         sync: { set: async () => {} },
-        session: { get: async () => ({ videoTab: { id: 7, frameId: 12, documentId: "doc-1" } }), remove: async (key) => { forgotten.push(key); } },
-        onChanged: { addListener() {} },
+        session: { get: read ?? (async () => ({ videoTab: { id: 7, frameId: 12, documentId: "doc-1" } })), remove: async (key) => { forgotten.push(key); } },
+        onChanged: { addListener(fn) { changed = fn; } },
       },
       tabs: {
-        get: async () => ({ id: 7 }),
+        get: getTab ?? (async () => ({ id: 7 })),
         update: async (id) => {
           if (!open) throw new Error("no such tab");
           activated.push(id);
@@ -120,6 +121,7 @@ async function fromVideo(base) {
   await flush();
   return {
     handlers, elements, sent, activated, forgotten, closed,
+    request: newValue => changed({ videoTab: { newValue } }, "session"),
     moveOn: () => { reachable = false; }, closeTab: () => { reachable = open = false; },
   };
 }
@@ -158,4 +160,48 @@ test("welcome Back sends only documentId on Safari and both frameId and document
     assert.deepEqual(page.sent, [{ tabId: 7, message: { type: "reload" }, options: expected }], base);
     assert.deepEqual(page.activated, [7]);
   }
+});
+
+test("Back keeps the latest requesting video even if the first tab lookup succeeds or fails late", async () => {
+  for (const closed of [false, true]) {
+    let finish;
+    const page = await fromVideo("chrome-extension://test/", {
+      getTab: id => new Promise((resolve, reject) => {
+        finish = () => closed ? reject(new Error("tab closed")) : resolve({ id });
+      }),
+    });
+    page.request({ id: 8, frameId: 3, documentId: "doc-2" });
+    finish();
+    await flush();
+    assert.equal(page.elements.get("back").hidden, false);
+    await page.handlers.back();
+    assert.deepEqual(page.sent, [{ tabId: 8, message: { type: "reload" }, options: { frameId: 3, documentId: "doc-2" } }]);
+    assert.deepEqual(page.activated, [8]);
+  }
+});
+
+test("removing a return target during the initial read leaves setup offering YouTube", async () => {
+  let finish;
+  const page = await fromVideo("safari-web-extension://test/", {
+    read: () => new Promise(resolve => { finish = resolve; }),
+  });
+  page.request(undefined);
+  finish({ videoTab: { id: 7, frameId: 12, documentId: "doc-1" } });
+  await flush();
+  assert.equal(page.elements.get("back").hidden, true);
+  assert.equal(page.elements.get("open").hidden, false);
+});
+
+test("a new setup request during Back survives the previous video's reply", async () => {
+  const page = await fromVideo("chrome-extension://test/");
+  const first = page.handlers.back();
+  page.request({ id: 8, frameId: 3, documentId: "doc-2" });
+  await first;
+  assert.deepEqual(page.forgotten, []);
+  assert.deepEqual(page.activated, []);
+  assert.deepEqual(page.closed, []);
+  await page.handlers.back();
+  assert.deepEqual(page.activated, [8]);
+  assert.deepEqual(page.forgotten, ["videoTab"]);
+  assert.deepEqual(page.closed, [99]);
 });
