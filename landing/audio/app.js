@@ -76,6 +76,8 @@ function startEncoder(url, port) {
     if (encoders.has(encoder)) showError('encode-unsupported');
   };
   port.onmessage = ({ data }) => {
+    // A queued message can arrive after cancellation or completion closed the port.
+    if (!encoders.has(encoder)) return;
     if (data === 'terminate') stopEncoder(encoder);
     else encoder.postMessage(data);
   };

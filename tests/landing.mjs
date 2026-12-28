@@ -164,6 +164,7 @@ await page.evaluateOnNewDocument(() => {
       super(blob, options);
       this.addEventListener('message', event => {
         window.testEvents.push(event.data.type === 'done' ? { type: 'done' } : event.data);
+        if (window.testMode.holdEncoder && event.data.type === 'encoder') window.heldPort = event.ports[0];
         if (event.data.type === 'capability') URL.revokeObjectURL(blob);
       });
     }
@@ -742,8 +743,11 @@ assert score > 20, score
   await page.waitForFunction(() => window.activeEncoders.size === 1);
   await page.click('[data-action=cancel]');
   await state(['ready']);
+  // Firefox can deliver an already queued termination after cancellation closed the port.
+  await page.evaluate(() => window.heldPort.dispatchEvent(new MessageEvent('message', { data: 'terminate' })));
   assert.equal(await page.evaluate(() => window.activeEncoders.size), 0);
-  console.log('PASS cancellation stops the encoder during preflight');
+  assert.deepEqual(errors, []);
+  console.log('PASS cancellation stops the encoder and ignores a late termination');
 
   for (const failure of [{ blockEncoder: true }, { failEncoder: true }]) {
     await mode(failure);
