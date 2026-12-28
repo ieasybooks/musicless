@@ -6,12 +6,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyze, synthesize } from "../../extension/dsp.js";
-import { applyFades, HOP, STRIDE_SAMPLES, WINDOW_SAMPLES } from "../../extension/grid.js";
+import { applyFades, HOP, RATE, STRIDE_SAMPLES, WINDOW_SAMPLES } from "../../extension/grid.js";
 
 const TESTS = fileURLToPath(new URL("..", import.meta.url));
 const PYTHON = join(TESTS, ".venv", "bin", "python");
@@ -126,6 +126,42 @@ function synthStems() {
   })();
   return stems;
 }
+
+function measureDelay(samples, delay) {
+  const dir = mkdtempSync(join(tmpdir(), "musicless-sync-"));
+  try {
+    const base = join(dir, "recording");
+    const offset = Math.round(delay * RATE);
+    const delayed = new Int16Array(samples.length);
+    delayed.set(samples.subarray(0, samples.length - offset), offset);
+    writeFileSync(base + ".original.s16", samples);
+    writeFileSync(base + ".output.s16", delayed);
+    return JSON.parse(execFileSync(PYTHON, [join(TESTS, "analyze.py"), base, String(RATE)]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the sync check catches late speech even when the first words fall in the recording's tail", { skip }, () => {
+  // In an 8 s recording, the regular 3 s windows stop at 6.5 s.
+  const word = Int16Array.from(synthStems().voice.left.subarray(RATE / 2, 1.5 * RATE), x => x * 32767);
+  const samples = new Int16Array(8 * RATE);
+  samples.set(word, 6.5 * RATE);
+  const result = measureDelay(samples, 0.12);
+  assert.equal(result.windows, 1);
+  assert.ok(Math.abs(result.lag_ms - 120) < 2, `lag ${result.lag_ms} ms`);
+  assert.ok(Math.abs(result.env_lag_ms - 120) <= 5, `envelope lag ${result.env_lag_ms} ms`);
+});
+
+test("the sync check ignores a louder repeat just outside the measurement window", { skip }, () => {
+  const word = synthStems().voice.left.subarray(RATE / 2, 0.75 * RATE);
+  const samples = new Int16Array(4.5 * RATE);
+  for (const [at, gain] of [[1, 0.1], [3.1, 0.1], [3.55, 1]]) {
+    samples.set(Int16Array.from(word, x => x * gain * 32767), Math.round(at * RATE));
+  }
+  const result = measureDelay(samples, 0.06);
+  assert.ok(Math.abs(result.lag_ms - 60) < 2, `lag ${result.lag_ms} ms`);
+});
 
 // Parity cannot see a change that moves both sides (a setting, a retrained
 // model), so this floor holds whatever the reference says: on a synthetic voice

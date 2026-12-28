@@ -18,11 +18,16 @@ music is much louder than the voice:
                   same envelope checks against Spleeter run at 1x on the source
                   file, read at the media time each output block was heard
                   (<base>.media.json); valid at any playback speed
+  played_s        with --source: seconds with sound from the page itself (a held or
+                  stalled video has none)
+  music_left_db   with --source: the output against the page's own sound where the 1x
+                  reference has no voice, only music (0: all of it is still there)
   over_silence    0.5 s windows where the page's audio is silent (paused or
                   stalled video) but the output is not
   silent_gaps     runs of 30 ms or more where the output is silent while the
                   reference vocals are clearly voiced (dropouts); with --source also
-                  media_silent_gaps, against the 1x reference at media time
+                  media_silent_gaps, against the 1x reference at media time, which
+                  leaves out the first 50 ms after the page's own sound comes back
   reference_db / output_db / original_db  overall levels (a quiet reference
                   means the stretch has no voice to keep)
 """
@@ -73,18 +78,34 @@ def db(x):
     return float(10 * np.log10(np.mean(x**2) + 1e-12))
 
 
+def voiced_windows(length, span, margin, hop=1):
+    """Use the same intervals for waveform and envelope alignment."""
+    last = length - span - margin
+    heard = False
+    for start in range(margin, last, span):
+        if db(output[start * hop : (start + span) * hop]) >= -50:
+            heard = True
+            yield start
+    # Speech can start in the tail after the last whole interval. Only use an
+    # overlapping window if none of the regular windows could measure sync.
+    if not heard and last >= margin and db(output[last * hop : (last + span) * hop]) >= -50:
+        yield last
+
+
 def align(target):
     lags, corrs = [], []
-    for start in range(MAX_LAG, len(target) - WINDOW - MAX_LAG, WINDOW):
+    for start in voiced_windows(len(target), WINDOW, MAX_LAG):
         a = output[start : start + WINDOW]
-        if db(a) < -50:
-            continue
         b = target[start - MAX_LAG : start + WINDOW + MAX_LAG]
         size = 1 << int(np.ceil(np.log2(len(a) + len(b))))
         xc = np.fft.irfft(np.fft.rfft(b, size) * np.conj(np.fft.rfft(a, size)), size)[: 2 * MAX_LAG + 1]
-        shift = int(np.argmax(xc))
-        seg = target[start - MAX_LAG + shift : start - MAX_LAG + shift + WINDOW]
-        corrs.append(float(np.dot(a, seg) / (np.linalg.norm(a) * np.linalg.norm(seg) + 1e-12)))
+        # Compare normalized correlations at every lag. The raw peak can
+        # match a louder word outside the window instead of the one we heard.
+        energy = np.cumsum(np.r_[0.0, b * b])
+        norms = np.linalg.norm(a) * np.sqrt(energy[WINDOW:] - energy[:-WINDOW])
+        scores = np.divide(xc, norms, out=np.zeros_like(xc), where=norms > 1e-12)
+        shift = int(np.argmax(scores))
+        corrs.append(float(scores[shift]))
         # The output plays `MAX_LAG - shift` samples after the matching reference audio.
         lags.append((MAX_LAG - shift) / rate * 1000)
     return lags, corrs
@@ -100,18 +121,23 @@ def envelope(x, hop, span=5):
     return np.sqrt(np.convolve(power, np.ones(span) / span, mode="same"))
 
 
+def similarity(a, b):
+    """A flat stretch (e.g. a stalled video) provides no evidence of sync."""
+    a, b = a - a.mean(), b - b.mean()
+    norm = np.linalg.norm(a) * np.linalg.norm(b)
+    return float(np.dot(a, b) / norm) if norm else 0.0
+
+
 HOP = rate // 200
 env_out, env_ref = envelope(output, HOP), envelope(reference, HOP)
 env_lags, env_corrs = [], []
 EW, EL = 3 * 200, 100  # 3 s windows, +-500 ms
-for start in range(EL, len(env_ref) - EW - EL, EW):
+for start in voiced_windows(len(env_ref), EW, EL, HOP):
     a = env_out[start : start + EW]
-    if db(output[start * HOP : (start + EW) * HOP]) < -50:
-        continue
     scores = []
     for lag in range(-EL, EL + 1):
         b = env_ref[start - lag : start - lag + EW]
-        scores.append(np.corrcoef(a, b)[0, 1])
+        scores.append(similarity(a, b))
     best = int(np.argmax(scores))
     env_lags.append((best - EL) * 5)
     env_corrs.append(float(scores[best]))
@@ -188,12 +214,10 @@ if "--source" in sys.argv:
     inside = np.isfinite(media_at) & (offset >= 0) & (offset < len(env_1x))
     env_media = np.where(inside, env_1x[np.clip(offset, 0, len(env_1x) - 1)], 0)
     lags_m, corrs_m = [], []
-    for start in range(EL, len(env_media) - EW - EL, EW):
+    for start in voiced_windows(len(env_media), EW, EL, HOP):
         a = env_out[start : start + EW]
-        if db(output[start * HOP : (start + EW) * HOP]) < -50:
-            continue
-        scores = [np.corrcoef(a, env_media[start - lag : start - lag + EW])[0, 1] for lag in range(-EL, EL + 1)]
-        best = int(np.nanargmax(scores))
+        scores = [similarity(a, env_media[start - lag : start - lag + EW]) for lag in range(-EL, EL + 1)]
+        best = int(np.argmax(scores))
         lags_m.append((best - EL) * 5)
         corrs_m.append(float(scores[best]))
     # A paused, held or stalled video makes no sound of its own: silence is right there.
@@ -210,16 +234,26 @@ if "--source" in sys.argv:
         if ref_db > -40 and out_db < ref_db - 20:
             drops += 1
     # Silent gaps against the same 1x reference: 30 ms or more of output silence
-    # (5 ms frames) while the voice at that media time is clearly there.
+    # (5 ms frames) while the voice at that media time is clearly there. When a
+    # stalled or held video plays on, its own sound starts before the page gets the
+    # event that brings the voice back: 10 ms later here, 30 ms on a busy machine.
+    # Allow 50 ms after a stall, without masking gaps elsewhere in the clip.
+    index = np.arange(len(playing))
+    last_silent = np.maximum.accumulate(np.where(playing, -11, index))
+    settled = index - last_silent > 10
     out_frames = np.sqrt(np.mean(output[: len(env_out) * HOP].reshape(len(env_out), HOP) ** 2, axis=1))
-    voiced = (20 * np.log10(env_media + 1e-9) > -35) & np.isfinite(media_at) & playing
+    voiced = (20 * np.log10(env_media + 1e-9) > -35) & np.isfinite(media_at) & settled
     silent = 20 * np.log10(out_frames + 1e-9) < -70
     media_gaps, run = 0, 0
     for bad in voiced & silent:
         run = run + 1 if bad else 0
         if run == 6:
             media_gaps += 1
+    # 0.1 s or more in total of music alone: less may be the end of a word.
+    pauses = inside & (env_media < 0.001) & (page_frames > 0.01)
     media_metrics = {
+        "music_left_db": round(float(np.median(20 * np.log10(out_frames[pauses] / page_frames[pauses] + 1e-9))), 1) if np.sum(pauses) >= 20 else None,
+        "played_s": round(float(np.sum(playing)) * HOP / rate, 1),
         "media_silent_gaps": media_gaps,
         "media_env_lag_ms": float(np.median(lags_m)) if lags_m else None,
         "media_env_corr": round(float(np.median(corrs_m)), 3) if corrs_m else None,

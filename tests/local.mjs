@@ -101,13 +101,18 @@ const HEARD_DB = -50;
 
 // Sync and dropouts look right if the output follows the offline reference closely.
 // A stretch with no voice in the reference is fine as long as the output is quiet too.
+// A video that stood still for most of the recording proves nothing. The voice is much
+// louder than the music, so kept music shows only where the voice pauses.
 // With the source known, similarity, dropouts and gaps are judged against 1x Spleeter
 // of it at media time (the extension's own windows; Spleeter's output depends on
 // where its windows fall, so a reference cut from the recording disagrees in places).
-const good = (a) => (a.over_silence ?? 0) === 0 && ((a.windows === 0 && a.reference_db < -40 && a.output_db < -40) ||
-  (a.windows > 0 && Math.abs(a.lag_ms) <= LAG_LIMIT_MS && a.lag_spread_ms <= LAG_SPREAD_LIMIT_MS && (a.media_silent_gaps ?? a.silent_gaps) === 0 &&
-    (a.media_env_corr !== undefined ? a.media_env_corr >= 0.8 && Math.abs(a.media_env_lag_ms) <= 30 : a.corr >= 0.8))) &&
-  (a.media_dropouts ?? a.dropouts) === 0;
+function good(a) {
+  if (!(a.played_s > a.seconds / 2) || a.over_silence !== 0 || a.media_dropouts !== 0) return false;
+  if (a.music_left_db != null && a.music_left_db > -15) return false;
+  if (a.windows === 0) return a.reference_db < -40 && a.output_db < -40;
+  return Math.abs(a.lag_ms) <= LAG_LIMIT_MS && a.lag_spread_ms <= LAG_SPREAD_LIMIT_MS &&
+    a.media_silent_gaps === 0 && a.media_env_corr >= 0.8 && Math.abs(a.media_env_lag_ms) <= 30;
+}
 
 async function step(name, fn) {
   try {
@@ -204,9 +209,10 @@ for (const variant of VARIANTS) {
     const a = await listen(page, `${variant}-stall`, 12);
     const state = await frameState(page);
     // Silent while the video is frozen, then back in sync once it plays again.
-    report.record(`${tag} network stall mid-play`, a.over_silence === 0 && state.status === "on" && good(a),
-      { over_silence: a.over_silence, holds: state.holds - before.holds, lag_ms: a.lag_ms, lag_spread_ms: a.lag_spread_ms, corr: a.corr,
-        media_env_corr: a.media_env_corr, media_dropouts: a.media_dropouts, media_silent_gaps: a.media_silent_gaps });
+    const frozen_s = +(a.seconds - a.played_s).toFixed(1);
+    report.record(`${tag} network stall mid-play`, frozen_s >= 1 && a.over_silence === 0 && state.status === "on" && good(a),
+      { frozen_s, over_silence: a.over_silence, holds: state.holds - before.holds, lag_ms: a.lag_ms, lag_spread_ms: a.lag_spread_ms, corr: a.corr,
+        media_env_corr: a.media_env_corr, media_dropouts: a.media_dropouts, media_silent_gaps: a.media_silent_gaps, music_left_db: a.music_left_db });
   });
 
   await step(`${tag} pause and resume`, async () => {
@@ -819,6 +825,7 @@ await step("two tabs share one model", async () => {
     memory.extension_mb - memoryOneTab.extension_mb < 250, {
     model_shared: shared, model_clients: model1?.clients ?? null, second_tab_buffered_ms: bufferedMs, memory_one_tab: memoryOneTab, memory_two_tabs: memory,
     tab1_media_env_corr: a1.media_env_corr, tab2_media_env_corr: a2.media_env_corr,
+    tab1_music_left_db: a1.music_left_db, tab2_music_left_db: a2.music_left_db,
   });
   await first.close();
   await second.close();
