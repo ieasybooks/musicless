@@ -389,6 +389,30 @@ for (const variant of VARIANTS) {
 
 const BASE = VARIANTS[0];
 
+await step("seeking to the end during a hold finishes the video once", async () => {
+  const page = await open(BASE, "&ahead=1"); // too little audio for the first chunk
+  try {
+    await play(page);
+    await waitFor(page, (s) => s.holding, { timeout: 5000, label: "hold" });
+    await page.evaluate(() => {
+      const video = document.querySelector("video");
+      window.ends = 0;
+      video.addEventListener("ended", () => window.ends++);
+      video.currentTime = video.duration;
+    });
+    await page.waitForFunction("window.ends > 0", { timeout: 10000 });
+    await sleep(500); // allow a late release to restart it or fire ended again
+    const result = await page.evaluate(() => {
+      const video = document.querySelector("video");
+      return { ends: window.ends, ended: video.ended, paused: video.paused, time: video.currentTime };
+    });
+    report.record("seeking to the end during a hold finishes the video once",
+      result.ends === 1 && result.ended && result.paused, result);
+  } finally {
+    await page.close();
+  }
+});
+
 await step("prepares the audio before play is pressed", async () => {
   source = audioFile(BASE);
   const page = await open(BASE);

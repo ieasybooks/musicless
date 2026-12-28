@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   player. The button's tooltip shows it. It does nothing while you type in a
   text box.
 
+### Fixed
+
+- Seeking to the end while Musicless prepares the audio no longer restarts
+  the video. Removing the player during that wait leaves it paused.
+- Videos whose picture lasts slightly longer than the sound can finish
+  without getting stuck just before the end.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

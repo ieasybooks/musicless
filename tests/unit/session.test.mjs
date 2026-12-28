@@ -23,6 +23,7 @@ class Video extends EventTarget {
   }
   play() {
     if (this.paused) {
+      if (this.ended) this.currentTime = 0; // play() after the seek finishes starts the video over
       this.paused = false;
       queueMicrotask(() => this.dispatchEvent(new Event("play")));
     }
@@ -204,6 +205,50 @@ test("a closed stream for the source still playing holds the video, then fails c
   session.tick();
   assert.equal(session.failure?.reason, "uncaptured");
   assert.equal(session.intent.held, true);
+});
+
+test("a seek to the end releases the hold while the browser can still finish playback", () => {
+  const { session, video } = sessionSandbox();
+  assert.equal(session.intent.held, true);
+  Object.assign(video, { currentTime: video.duration, seeking: true });
+  video.dispatchEvent(new Event("seeking"));
+  assert.equal(session.intent.held, false);
+  assert.equal(video.paused, false);
+  assert.equal(video.currentTime, video.duration);
+});
+
+test("a seek that has already ended the held video never starts it over", () => {
+  const { session, video } = sessionSandbox();
+  assert.equal(session.intent.held, true);
+  Object.assign(video, { currentTime: video.duration, ended: true });
+  session.tick();
+  assert.equal(session.intent.held, false);
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTime, video.duration);
+  assert.equal(session.intent.wantsPlay, false);
+});
+
+test("a held video the page takes out does not play on", () => {
+  const { session, video } = sessionSandbox();
+  assert.equal(session.intent.held, true);
+  session.dispose(); // main.js, once the video is not in the page
+  assert.equal(video.paused, true);
+});
+
+test("the picture plays across a silent last chunk without scheduling sound for it", () => {
+  const start = grid.chunkStart(1);
+  const { session, video, engine } = sessionSandbox({ video: { currentTime: start - 0.3, duration: start + 0.1 } });
+  engine.deliver({ ...chunk(0), streamId: session.workerId, cut: start - 0.1 });
+  assert.equal(video.paused, true);
+  engine.deliver({ type: "chunk", streamId: session.workerId, k: 1, validFrom: start, cut: start - 0.1, silent: true });
+  assert.equal(video.paused, false);
+  assert.equal(session.stats.made, 1, "silence is not counted as a model run");
+  assert.deepEqual([...session.sources.keys()], [0]);
+  video.currentTime = start + 0.05;
+  session.tick();
+  assert.equal(session.intent.held, false);
+  session.onEngineLost();
+  assert.equal(session.chunks.has(1), false, "the next worker checks for new audio");
 });
 
 test("a stream that reopens under the same URL is attached again", () => {

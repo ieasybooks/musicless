@@ -38,7 +38,7 @@ const send = (message, transfer) => port.postMessage(message, transfer ?? []);
 
 function newStream(id) {
   const stream = {
-    id, buffers: new Map(), frames: [], removed: [], bytes: 0, ended: false, duration: Infinity,
+    id, buffers: new Map(), frames: [], removed: [], bytes: 0, ended: false, duration: Infinity, evictedEnd: 0,
     wanted: [], done: new Map(), // k -> { cut: where its audio was cut by the stream's end, short: from only part of its window }
     playing: false, position: 0, short: false, // short: whether the page takes short chunks (shortened())
     carried: new Map(), replayed: false, // chunks an earlier worker made, until checked against this one's audio
@@ -258,6 +258,10 @@ function evict(stream) {
     if (position - list[first].time > list[end - 1].time - position) bytes -= list[first++].data.length;
     else bytes -= list[--end].data.length;
   }
+  if (end < list.length) {
+    const last = list[list.length - 1];
+    stream.evictedEnd = Math.max(stream.evictedEnd, last.time + last.duration);
+  }
   if (first || end < list.length) stream.frames = list.slice(first, end);
   stream.bytes = bytes;
 }
@@ -300,7 +304,12 @@ function ready(stream, k, from, reach = streamEnd(stream)) {
   const start = chunkStart(k);
   const end = start + WINDOW_SECONDS;
   const stop = Math.min(end, reach);
-  if (start >= stop) return null;
+  // The picture can outlast the sound. Only fill a known tail, never a missing track.
+  if (start >= stop) {
+    if (stop <= 0 || !Number.isFinite(stream.duration) || start >= stream.duration) return null;
+    if (stop + GAP_TOLERANCE < stream.evictedEnd) return null; // the byte cap dropped audio ahead of us
+    return { silent: true, validFrom: start, cut: stop };
+  }
   const found = run(stream, Math.max(start - WARMUP_SECONDS, 0), stop);
   if (!found) return null;
   const [first, last, runStart] = found;
@@ -511,6 +520,11 @@ async function pump() {
       const { stream } = job;
       const made = stream.done.get(job.k); // a short one the page has, until the whole one replaces it
       stream.done.set(job.k, { cut: job.cut, short: job.short });
+      if (job.silent) {
+        // No model run or audio buffer. Track the cut as usual in case more audio arrives.
+        send({ type: "chunk", streamId: stream.id, k: job.k, validFrom: job.validFrom, cut: job.cut, silent: true });
+        continue;
+      }
       job.abort = new AbortController();
       current = job;
       try {

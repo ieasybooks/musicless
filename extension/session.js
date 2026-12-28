@@ -232,7 +232,7 @@ export class Session {
     this.stopProcessing();
     releaseRoute(this.video);
     this.graph = null;
-    this.intent.dispose({ restore: true });
+    this.intent.dispose(); // removing the player must not restart it off the page
   }
 
   // ---- sources ----------------------------------------------------------------
@@ -311,7 +311,8 @@ export class Session {
     this.idleSince = null;
     if (this.intent.held) this.holdStarted = performance.now();
     this.requested = null; // forces a fresh request list
-    for (const [k, { short }] of this.chunks) if (short) this.chunks.delete(k);
+    // A new worker must confirm where the audio ends before assuming silence again.
+    for (const [k, { short, buffer }] of this.chunks) if (short || !buffer) this.chunks.delete(k);
     this.unchecked = new Set(this.chunks.keys());
     this.workerId = this.engine.attach(this);
     this.capture.subscribe(this.streamId, this);
@@ -399,16 +400,19 @@ export class Session {
 
   addChunk(message) {
     const ctx = this.graph.ctx;
-    const buffer = ctx.createBuffer(2, message.left.length, RATE);
-    buffer.copyToChannel(message.left, 0);
-    buffer.copyToChannel(message.right, 1);
+    let buffer = null;
+    if (!message.silent) {
+      buffer = ctx.createBuffer(2, message.left.length, RATE);
+      buffer.copyToChannel(message.left, 0);
+      buffer.copyToChannel(message.right, 1);
+      this.stats.made++;
+      if (DEBUG) {
+        this.stats.timings.push({ k: message.k, ...message.timing });
+        if (this.stats.timings.length > 40) this.stats.timings.shift();
+      }
+    }
     this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print, short: !!message.short });
     this.unchecked.delete(message.k);
-    this.stats.made++;
-    if (DEBUG) {
-      this.stats.timings.push({ k: message.k, ...message.timing });
-      if (this.stats.timings.length > 40) this.stats.timings.shift();
-    }
     if (this.sources.has(message.k) || (this.anchor && this.anchor.context !== ctx)) this.resync();
     else if (this.anchor) this.schedule(message.k);
     this.tick();
@@ -471,7 +475,7 @@ export class Session {
 
   schedule(k) {
     const chunk = this.chunks.get(k);
-    if (!chunk || this.unchecked.has(k) || this.sources.has(k) || !this.anchor || this.anchor.context !== this.graph.ctx) return;
+    if (!chunk?.buffer || this.unchecked.has(k) || this.sources.has(k) || !this.anchor || this.anchor.context !== this.graph.ctx) return;
     // Only chunks around the playhead; later ones are scheduled as playback nears them.
     const time = this.video.currentTime;
     if (k < chunkIndex(Math.max(0, time - OVERLAP_SECONDS)) || k > chunkIndex(time) + 2) return;
@@ -697,7 +701,9 @@ export class Session {
     const here = this.chunks.get(k);
     const needed = !blocked && this.playable(k, time) && !(here.short && time > here.cut - lead) &&
       (k >= last || time < chunkStart(k + 1) - lead || this.playable(k + 1, chunkStart(k + 1)));
-    if (needed || !playing || !audible) {
+    // Chrome only fires ended if the seek to the end finishes while playing.
+    // Release during the seek, before play() would rewind an ended video.
+    if (needed || !playing || !audible || (video.seeking && video.duration > 0 && time >= video.duration)) {
       if (this.intent.held) this.intent.release();
     } else if (video.readyState >= 3 || this.intent.held || blocked) {
       // A video still buffering is left to the site until it could play.
