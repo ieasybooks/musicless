@@ -446,7 +446,13 @@ function afterStall({ firefox = true, event = true } = {}) {
   graph.element.connect = (node) => meters.add(node);
   graph.element.disconnect = (node) => assert.ok(meters.delete(node));
   engine.deliver({ ...chunk(0), streamId: session.workerId });
-  assert.ok(started.length, "ordinary play starts immediately");
+  if (firefox) {
+    assert.equal(started.length, 0, "the hold has only just released");
+    signal = 0.1;
+    sandbox.poll();
+    signal = 0;
+  }
+  assert.equal(started.length, 1, "one voice when playback starts");
   started.length = 0;
   video.readyState = event ? 2 : 1;
   if (event) video.dispatchEvent(new Event("waiting"));
@@ -457,6 +463,65 @@ function afterStall({ firefox = true, event = true } = {}) {
   video.dispatchEvent(new Event("playing"));
   return { ...sandbox, meters, sound() { signal = 0.1; } };
 }
+
+for (const prepared of [true, false]) {
+  test(`Firefox waits for actual playback ${prepared ? "after preloading" : "when a hold releases"}`, async () => {
+    const { session, video, started, ctx, graph, engine, poll, advance } =
+      sessionSandbox({ firefox: true, video: { paused: true, currentTime: 0 } });
+    let meters = 0;
+    let sound = 0;
+    ctx.createAnalyser = () => ({ getFloatTimeDomainData(samples) { samples[0] = sound; } });
+    graph.element.connect = () => meters++;
+    graph.element.disconnect = () => meters--;
+    const deliver = () => engine.deliver({ ...chunk(0), streamId: session.workerId });
+    if (prepared) deliver();
+    await video.play();
+    if (!prepared) {
+      assert.ok(session.intent.held);
+      deliver();
+      await flush(); // the queued pause from the hold arrives after release
+    }
+    assert.equal(video.paused, false);
+    video.dispatchEvent(new Event("playing"));
+    advance(64);
+    ctx.currentTime = 0.064;
+    session.tick();
+    poll();
+    assert.equal(started.length, 0);
+    assert.equal(meters, 1);
+    sound = 0.1;
+    poll();
+    assert.equal(meters, 0);
+    assert.equal(started.length, 1);
+    assert.equal(started[0].when, 0.074);
+    assert.equal(graph.original.gain.value, 0);
+    video.currentTime = 0.043;
+    video.dispatchEvent(new Event("timeupdate"));
+    assert.equal(started.length, 1);
+  });
+}
+
+test("Firefox also waits after seeking into ready audio without a hold", () => {
+  const { session, video, started, ctx, meters, sound, poll, advance } = afterStall();
+  sound();
+  poll();
+  assert.equal(started.length, 1);
+  video.seeking = true;
+  video.currentTime = 4;
+  video.dispatchEvent(new Event("seeking"));
+  video.seeking = false;
+  video.dispatchEvent(new Event("seeked"));
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(session.intent.held, false);
+  assert.equal(started.length, 1, "the playhead is still stopped");
+  assert.equal(meters.size, 1, "seeked and playing share a single check");
+  advance(64);
+  ctx.currentTime += 0.064;
+  poll();
+  assert.equal(started.length, 2);
+  assert.equal(started[1].offset, 4.01);
+  assert.equal(meters.size, 0);
+});
 
 test("Firefox waits for sound after buffering even across ticks, preserving the start of the voice", () => {
   const { session, video, started, ctx, advance, meters, sound, poll } = afterStall();

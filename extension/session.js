@@ -93,7 +93,7 @@ export class Session {
     this.sources = new Map(); // k -> AudioBufferSourceNode, or a StretchedPlayback (stretch.js)
     this.requested = null; // the last request sent to the worker
     this.anchor = null;
-    this.buffering = null; // Firefox: the position where the video stopped for data
+    this.buffering = null; // Firefox: wait for media to move from this position
     this.sourceUrl = null;
     this.streamId = null; // the captured stream
     this.workerId = null; // the worker's copy of it, while attached
@@ -114,7 +114,10 @@ export class Session {
     this.stats = { holds: 0, resyncs: 0, made: 0, timings: [], drift: [], firstAudioMs: null };
     this.events = [];
     this.disposed = false;
-    this.intent = new PlaybackIntent(video, () => this.tick());
+    this.intent = new PlaybackIntent(video, (playing) => {
+      if (playing) this.preparePlayback();
+      this.tick();
+    });
 
     this.listeners = [];
     const on = (type, handler) => {
@@ -126,13 +129,19 @@ export class Session {
       this.requested = null; // the current chunk is needed from the new position
       this.wake();
     });
-    on("seeked", () => this.resync());
+    on("seeked", () => {
+      this.preparePlayback();
+      this.resync();
+    });
     on("playing", () => this.resync());
     on("play", () => {
       resumeAudio();
       this.wake();
     });
-    on("pause", () => this.stopAll());
+    on("pause", () => {
+      // A pause queued by our hold can arrive after playback resumed.
+      if (video.paused || !this.buffering) this.stopAll();
+    });
     on("ratechange", () => this.resync());
     on("waiting", () => this.stopAll({ buffering: true })); // the video is buffering: its clock stops
     on("timeupdate", () => {
@@ -464,7 +473,16 @@ export class Session {
     this.lastClockChange = performance.now();
   }
 
-  // After buffering Firefox can fire playing while the video is still frozen.
+  // Firefox can still be frozen after Play, a seek or a hold. Remember
+  // the position before scheduling speech, including for cached audio.
+  preparePlayback() {
+    const video = this.video;
+    if (IN_FIREFOX && this.attached && !video.paused && !video.seeking && !this.buffering && !this.anchor) {
+      this.buffering = { media: video.currentTime };
+    }
+  }
+
+  // Firefox can fire playing before the video clock or audio resumes.
   // The element's audio can return a frame before currentTime moves. Listen
   // for it without sending it to the speakers. Silence uses the clock instead.
   waitForPlayback(wait) {
@@ -738,7 +756,10 @@ export class Session {
     // Chrome only fires ended if the seek to the end finishes while playing.
     // Release during the seek, before play() would rewind an ended video.
     if (needed || !playing || !audible || (video.seeking && video.duration > 0 && time >= video.duration)) {
-      if (this.intent.held) this.intent.release();
+      if (this.intent.held) {
+        this.intent.release();
+        this.preparePlayback();
+      }
     } else if (video.readyState >= 3 || this.intent.held || blocked) {
       // A video still buffering is left to the site until it could play.
       this.hold();
