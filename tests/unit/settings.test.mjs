@@ -131,4 +131,12 @@ test("a failed popup save restores the saved switch and hint, then lets the user
   changed({ autoStart: true });
   assert.equal(toggle.checked, true, "a change in another popup reaches this one too");
   assert.equal(el("oneVideo").key, "popup_default_on");
+
+  const pending = save();
+  changed({ autoStart: false }); // this write reached storage
+  changed({ autoStart: true }); // another popup changed it again before the promise resolved
+  writes[3].resolve();
+  await pending;
+  assert.equal(toggle.checked, true, "a late success must not overwrite a newer saved value");
+  assert.equal(el("oneVideo").key, "popup_default_on");
 });

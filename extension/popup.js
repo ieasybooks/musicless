@@ -52,8 +52,9 @@ $("accept").addEventListener("click", async () => {
   toggle.focus();
 });
 onSettingsChanged(({ autoStart }) => {
+  if (savedDefault === autoStart) return;
   savedDefault = autoStart;
-  if (toggle.ariaDisabled !== "true") showDefault(savedDefault);
+  showDefault(savedDefault);
 });
 // Keep keyboard focus on the switch while allowing only one write at a time.
 toggle.addEventListener("click", (event) => {
@@ -66,7 +67,8 @@ toggle.addEventListener("change", async () => {
   showDefault(autoStart);
   try {
     await chrome.storage.sync.set({ autoStart });
-    savedDefault = autoStart;
+    // Another window may already have changed the default again.
+    savedDefault = toggle.checked;
   } catch {
     showDefault(savedDefault);
     $("saveError").hidden = false;
