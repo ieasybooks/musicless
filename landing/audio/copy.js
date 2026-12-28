@@ -17,7 +17,7 @@ export const audioCopy = {
     processing: 'Removing music', processingCopy: 'Keep this page open and on screen while your file is being processed.',
     left: { soon: 'Less than a minute left', one: 'About 1 minute left', other: 'About {n} minutes left' },
     export: 'Saving your file', exportCopy: 'Preparing your download in the original file format.',
-    cancel: 'Cancel', canceled: 'Canceled. Your file is ready to try again.',
+    cancel: 'Cancel', canceled: 'Canceled. You can try again.',
     done: 'Your file is ready', processed: 'Music removed', original: 'Original',
     downloadFile: 'Download {format}', another: 'Choose another file', play: 'Play preview', pause: 'Pause preview',
     seek: 'Preview position', compare: 'Listen to your file', retry: 'Try again',

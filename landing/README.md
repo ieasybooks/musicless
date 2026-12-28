@@ -103,9 +103,11 @@ in YouTube's privacy-enhanced player. The link below opens the video on YouTube.
 - Multithreading would need cross-origin isolation headers, which would block
   the home page's YouTube player, and the model's recurrent layers gain little
   from more threads, so the tool stays single-threaded.
-- Cancel terminates the worker, including child encoder workers and pending
-  downloads. Completion also terminates it to release WASM memory. Preview and
-  download use local Blob URLs, revoked on reset or leaving the page.
+- The page starts the encoder workers and relays their messages to the processing
+  worker. Firefox can hang when one worker starts another. Cancel stops all
+  workers and pending downloads. Completion also stops the workers to release
+  WASM memory. Preview and download use local Blob URLs, revoked on reset or
+  leaving the page.
 - Files and filenames are never sent over the network. Only static tools/model
   assets are fetched. A warm cache does not imply guaranteed offline availability.
 
