@@ -8,10 +8,7 @@ import { load } from "./sandbox.mjs";
 
 function captured(name, mime) {
   const input = readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
-  const demuxer = createDemuxer(mime);
-  const frames = demuxer.push(input).slice(20, 45);
-  for (const frame of frames) frame.config = demuxer.config;
-  return frames;
+  return createDemuxer(mime).push(input).slice(20, 45);
 }
 
 async function wrap(frames) {

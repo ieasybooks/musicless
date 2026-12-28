@@ -21,7 +21,7 @@ export async function checkNativeAudio(files) {
   for (const [name, mime] of [["aac.mp4", "audio/mp4"], ["opus.webm", "audio/webm"]]) {
     const bytes = Uint8Array.from(atob(files[name]), c => c.charCodeAt(0));
     const demuxer = createDemuxer(mime);
-    const frames = demuxer.push(bytes).slice(20, 45).map(f => ({ ...f, config: demuxer.config }));
+    const frames = demuxer.push(bytes).slice(20, 45);
     const run = await decodeInFrame(frames, decode);
     const [dense] = run.channels;
     const first = frames[0];

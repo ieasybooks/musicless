@@ -880,6 +880,85 @@ test("nothing is separated with audio this browser cannot decode", async () => {
   assert.equal(w.content.sent.find((message) => message.type === "unsupported")?.reason, "codec");
 });
 
+for (const decoding of [false, true]) {
+  test(`a late codec rejection cannot stop replacement audio (${decoding ? "during" : "before"} decoding)`, async () => {
+    const w = workerSandbox();
+    let rejectOld;
+    w.env.AudioDecoder.isConfigSupported = ({ codec }) => new Promise((resolve) => {
+      if (codec === "opus") resolve({ supported: true });
+      else rejectOld = () => resolve({ supported: false });
+    });
+    const frames = () => Array.from({ length: 750 }, (_, i) => ({
+      time: i * 0.02, duration: 0.02, data: new Uint8Array([1]),
+    }));
+    w.start();
+    w.ready();
+    w.stream(1);
+    w.addRaw(1, frames(), { codec: "mp4a.40.42", sampleRate: 48000, numberOfChannels: 2 });
+    if (decoding) {
+      w.want(1, [{ k: 0, from: 0 }]);
+      await w.advance();
+      assert.equal(typeof rejectOld, "function", "the first job is waiting for support");
+    }
+    w.addRaw(1, frames()); // Same bytes and timestamps, now with a supported Opus header.
+    w.want(1, [{ k: 0, from: 0 }]);
+    await w.advance();
+    if (!decoding) assert.equal(w.runs().length, 1, "the replacement can run right away");
+    rejectOld?.();
+    await w.advance();
+    assert.equal(w.content.sent.some((message) => message.type === "unsupported"), false);
+    assert.equal(w.runs().length, 1);
+    assert.equal(w.decoders[0].config.codec, "opus");
+    w.answer();
+    await w.advance();
+    assert.equal(w.chunks(1).length, 1);
+  });
+}
+
+test("a late codec rejection cannot fail a new stream with the same id", async () => {
+  const w = workerSandbox({ supported: false });
+  w.start();
+  w.ready();
+  w.stream(1);
+  w.feed(1, 15);
+  w.want(1, [{ k: 0, from: 0 }]);
+  await w.advance(1);
+  assert.deepEqual([...w.held(1).done], [0]);
+  w.send({ type: "drop", streamId: 1 });
+  w.stream(1);
+  await w.advance();
+  assert.equal(w.content.sent.some((message) => message.type === "unsupported"), false);
+  assert.deepEqual(w.errors(), []);
+});
+
+test("a WebM header at the end of an append does not change the gain of earlier packets", async () => {
+  const w = workerSandbox();
+  w.start();
+  w.ready();
+  w.stream(1);
+  const next = INIT.slice();
+  const gain = Buffer.from(next).indexOf("OpusHead") + 17; // its output gain
+  assert.ok(gain >= 17 && gain < next.length);
+  next[gain] ^= 8;
+  w.entry(1, { kind: "buffer", bufferId: 2, mime: WEBM });
+  w.entry(1, { kind: "append", bufferId: 2, bytes: new Uint8Array([...opus, ...next]), offset: 0 });
+  w.entry(1, { kind: "end" });
+  w.want(1, [{ k: 0, from: 0 }], { duration: PASS_SECONDS });
+  await w.advance();
+  assert.equal(w.decoders.length, 1);
+  assert.equal(w.decoders[0].config.description[17], INIT[gain]);
+  w.answer();
+  await w.advance();
+
+  // A replay of the same packets with the new gain cannot reuse this chunk.
+  const later = await laterWorker(w.chunks(1));
+  later.entry(1, { kind: "buffer", bufferId: 2, mime: WEBM });
+  later.entry(1, { kind: "append", bufferId: 2, bytes: next });
+  for (const bytes of CLUSTERS) later.entry(1, { kind: "append", bufferId: 2, bytes });
+  later.send({ type: "replayed", streamId: 1 });
+  assert.deepEqual(later.changed(), [[0]]);
+});
+
 test("a sample-rate switch inside a window keeps the audio after it", async () => {
   const w = workerSandbox();
   w.start();
