@@ -915,6 +915,35 @@ for (const decoding of [false, true]) {
   });
 }
 
+test("a seek away from a pending codec check leaves the new position playable", async () => {
+  const w = workerSandbox({ supported: false });
+  w.start();
+  w.ready();
+  w.stream(1);
+  w.feed(1, 15);
+  w.want(1, [{ k: 0, from: 0 }]);
+  await w.advance(1); // the first codec check is still pending
+  assert.deepEqual([...w.held(1).done], [0]);
+
+  // The new position has its own, supported format. It did not overwrite the old packets.
+  w.env.AudioDecoder.isConfigSupported = async () => ({ supported: true });
+  const start = grid.chunkStart(2);
+  w.addRaw(1, Array.from({ length: 650 }, (_, i) => ({
+    time: start + i * 0.02, duration: 0.02, data: new Uint8Array([1]),
+  })), { codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2 });
+  w.want(1, [{ k: 2, from: start }], { position: start });
+  await w.advance();
+  assert.equal(w.content.sent.some(m => m.type === "unsupported"), false);
+  assert.equal(w.runs().length, 1);
+  w.answer();
+  await w.advance();
+  assert.deepEqual(w.chunks(1).map(chunk => chunk.k), [2]);
+
+  w.want(1, [{ k: 0, from: 0 }]);
+  await w.advance();
+  assert.equal(w.content.sent.at(-1).reason, "codec", "the unsupported audio still fails if requested again");
+});
+
 test("a late codec rejection cannot fail a new stream with the same id", async () => {
   const w = workerSandbox({ supported: false });
   w.start();

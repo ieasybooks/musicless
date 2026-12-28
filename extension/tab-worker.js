@@ -525,7 +525,9 @@ async function pump() {
           [vocals.left.buffer, vocals.right.buffer]);
       } catch (error) {
         if (streams.get(stream.id) !== stream || job.stale) continue;
-        if (error === job.abort.signal.reason) { // given up, not failed
+        // A seek can leave a codec check pending for a format the new position never uses.
+        const { signal } = job.abort;
+        if (error === signal.reason || (signal.aborted && error instanceof UnsupportedCodec)) {
           // Made later, if it is wanted again. The page plays the short one on, unless it dropped it too.
           if (made && stream.done.has(job.k)) stream.done.set(job.k, made);
           else stream.done.delete(job.k);
