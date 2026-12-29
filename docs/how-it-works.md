@@ -331,8 +331,10 @@ video.
     stays paused, stops using removal or loses its source. Other videos that
     still need the context keep it running. If YouTube discards a hidden watch
     video, Musicless drops the old play request even when removal was on by
-    default. A tap to reveal controls leaves the released audio device asleep
-    unless a video needs it. The Play request wakes it. The replacement waits until the audio clock
+    default. While checking the replacement's identity, the button keeps
+    showing the saved choice and the original track stays silent. A tap
+    to reveal controls leaves the released audio device asleep unless a
+    video needs it. The Play request wakes it. The replacement waits until the audio clock
     advances and the voice is ready. If the clock stays frozen, Musicless holds
     the video and restarts audio, first with the same context and then with a
     new one. If both fail, the video stays paused with the original sound

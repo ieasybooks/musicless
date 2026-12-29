@@ -269,7 +269,7 @@ export class Button {
     // A toggle while it is one (named for what it does, pressed while it does
     // it); setup and a failure open something instead.
     const toggle = status !== "setup" && status !== "failed";
-    attr(this.el, "aria-pressed", toggle ? String(session.on) : null);
+    attr(this.el, "aria-pressed", toggle ? String(status !== "off") : null);
     attr(this.el, "aria-label", toggle ? TEXT.remove : tip);
     // On a Short, the browser's tooltip, as YouTube's own buttons there ("Mute (m)").
     attr(this.el, "title", reelOf(this.host) ? `${tip} (\u2066${SHORTCUT_KEYS}\u2069)` : null);

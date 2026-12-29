@@ -278,6 +278,7 @@ export class Session {
         if (same && choice.on && this.resumeClock) this.restoreSeek = { id: choice.id, loaded: performance.now() };
         const remove = same ? choice.on : this.settings.autoStart;
         if (!remove) this.turnOff();
+        else this.update();
       });
     }
     capture.watch(this);
@@ -296,6 +297,11 @@ export class Session {
       return;
     }
     if (this.failure) return;
+    if (this.hiddenChoice?.stage === "loading") {
+      this.hiddenChoice.on = !this.hiddenChoice.on;
+      this.update();
+      return;
+    }
     if (this.on) this.turnOff();
     else this.turnOn();
   }
@@ -1273,6 +1279,9 @@ export class Session {
     if (!this.settings.consented) return "setup";
     if (!this.on) return "off";
     if (this.failure) return "failed";
+    // The replacement is silenced until metadata confirms its identity.
+    // Show the saved choice throughout that check, including a manual Off.
+    if (this.hiddenChoice?.stage === "loading") return this.hiddenChoice.on ? "on" : "off";
     const ctx = this.graph?.ctx;
     const { ended, volume } = this.video;
     const muted = isMuted(this.video);
@@ -1293,7 +1302,7 @@ export class Session {
   snapshot() {
     return {
       status: this.status,
-      on: this.on,
+      on: this.hiddenChoice?.stage === "loading" ? this.hiddenChoice.on : this.on,
       failure: this.failure,
       streamId: this.streamId,
       attached: this.attached,

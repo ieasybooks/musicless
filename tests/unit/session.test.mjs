@@ -1418,6 +1418,53 @@ for (const [scenario, options] of [
   });
 }
 
+test("Safari keeps the restored Off indicator while identifying a muted replacement", async () => {
+  for (const duration of [200, 42]) {
+    const w = backgroundWatch(true, { disposeOnHide: true, playing: true });
+    const { session, video, graph } = w;
+    w.empty();
+    w.show();
+    const states = [];
+    session.onChange = s => states.push(s.status);
+    w.load();
+    for (const ms of [103, 172]) {
+      w.advance(ms);
+      session.tick();
+      assert.equal(session.status, "off");
+      assert.equal(video.paused, true);
+      assert.equal(graph.original.gain.value, 0, "silence until identity is known");
+    }
+    assert.ok(states.length && states.every(status => status === "off"));
+    w.metadata(duration);
+    await flush();
+    assert.equal(session.status, duration === 200 ? "off" : "on");
+    assert.equal(session.on, duration !== 200);
+    assert.equal(graph.original.gain.value, duration === 200 ? 1 : 0);
+    assert.equal(video.paused, true);
+  }
+});
+
+test("a tap during Safari metadata verification changes the displayed choice without starting playback", async () => {
+  for (const autoStart of [true, false]) {
+    const w = backgroundWatch(autoStart, { disposeOnHide: true });
+    const { session, video, graph } = w;
+    w.empty();
+    w.show();
+    w.load();
+    session.toggle();
+    assert.equal(session.status, autoStart ? "on" : "off");
+    assert.equal(graph.original.gain.value, 0);
+    await video.play();
+    await flush();
+    assert.equal(video.paused, true, "a queued request cannot play the unknown replacement");
+    w.metadata();
+    assert.equal(session.on, autoStart);
+    assert.equal(graph.original.gain.value, autoStart ? 0 : 1);
+    assert.equal(video.paused, true);
+    assert.equal(session.intent.wantsPlay, false);
+  }
+});
+
 test("Safari resumes Web Audio on a restored Play request before the native event, never for a canceled start", async () => {
   const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
   const { video, session, env } = w;
