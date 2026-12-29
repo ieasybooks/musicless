@@ -24,9 +24,10 @@ import { StretchedPlayback } from "./stretch.js";
 const AHEAD = 4;
 const BEHIND = 4;
 const TICK_MS = 250;
-const DRIFT_LIMIT = 0.045; // re-anchor at once beyond this
-const DRIFT_STEADY = 0.015; // or when every reading of the last 2 s is this far off the same way
+const DRIFT_LIMIT = 0.045; // re-anchor after two consecutive readings beyond this
+const DRIFT_STEADY = 0.015; // correct a persistent smaller offset too
 const DRIFT_SAMPLES = 8;
+const CORRECTION_SECONDS = 10; // at most 45 ms over 10 s, or 0.45% at normal speed
 const HOLD_LIMIT_MS = 30000;
 const GUARDED_MS = 4000; // Safari: still no audio this long into a hold, check for Enhanced Security mode
 const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not come: offer the button
@@ -76,6 +77,18 @@ function sourceOf(video) {
   if (url || !video.srcObject) return url || "";
   if (!objectNames.has(video.srcObject)) objectNames.set(video.srcObject, `object:${++objectCount}`);
   return objectNames.get(video.srcObject);
+}
+
+// During a small sync correction the anchor is the point where we return
+// to normal speed. On each side the two clocks are related by a fixed rate.
+function mediaAt(anchor, time) {
+  const rate = anchor.correction && time < anchor.ctx ? anchor.correction : anchor.rate;
+  return anchor.media + (time - anchor.ctx) * rate;
+}
+
+function contextAt(anchor, media) {
+  const rate = anchor.correction && media < anchor.media ? anchor.correction : anchor.rate;
+  return anchor.ctx + (media - anchor.media) / rate;
 }
 
 export class Session {
@@ -456,9 +469,9 @@ export class Session {
         // The next chunk already has its own start time. Only the
         // first one can still be behind by the measured delay.
         const behind = this.buffering && this.anchor?.rate === 1 && this.anchor.context === busCtx
-          ? this.buffering.media - (this.anchor.media + now - this.anchor.ctx) : 0;
-        if (behind > FADE_SECONDS && behind <= DRIFT_LIMIT && now - this.anchor.ctx >= SCHEDULE_LEAD + FADE_IN_SECONDS) {
-          const delay = chunkIndex(this.buffering.media) === chunkIndex(this.anchor.media) ? this.anchor.startDelay : 0;
+          ? contextAt(this.anchor, this.buffering.media) - now : 0;
+        if (behind > FADE_SECONDS && behind <= DRIFT_LIMIT && now - (this.anchor.started ?? this.anchor.ctx) >= SCHEDULE_LEAD + FADE_IN_SECONDS) {
+          const delay = chunkIndex(this.buffering.media) === this.anchor.startChunk ? this.anchor.startDelay : 0;
           // Only a measured late start can extend the fade, never past the sync limit.
           const end = delay ? Math.min(now + behind + delay, now + DRIFT_LIMIT) : Math.min(now + behind, stopAt);
           stopAt = Math.max(stopAt, end);
@@ -504,6 +517,7 @@ export class Session {
   // goes only to its own analyser, never to the output.
   measureStart(anchor) {
     const { context, ctx: when } = anchor;
+    anchor.startChunk = chunkIndex(anchor.media);
     const meter = context.createAnalyser();
     meter.fftSize = 8192;
     const marker = context.createConstantSource();
@@ -558,6 +572,7 @@ export class Session {
     if (!this.on || this.failure || !this.attached || video.paused || video.seeking || video.readyState < 3) return;
     this.noteClock();
     if (DEBUG) this.stats.resyncs++;
+    if (IN_FIREFOX) this.driftStrikes = 0;
     this.recentDrift = [];
     this.trace({ e: "resync", rate: video.playbackRate });
     // Firefox can report the first frame just before the audio. Reserve
@@ -580,17 +595,17 @@ export class Session {
     // Only chunks around the playhead; later ones are scheduled as playback nears them.
     const time = this.video.currentTime;
     if (k < chunkIndex(Math.max(0, time - OVERLAP_SECONDS)) || k > chunkIndex(time) + 2) return;
-    const { rate } = this.anchor;
+    const { rate, correction } = this.anchor;
     // Like the page's own audio, keep the voice's pitch when sped up or slowed down.
     const stretched = rate !== 1 && this.video.preservesPitch !== false;
     const ctx = this.graph.ctx;
     const now = ctx.currentTime + SCHEDULE_LEAD;
     // Before validFrom the chunk holds no captured audio: it starts there.
-    const lead = Math.max(0, chunk.validFrom - chunkStart(k)) / rate;
-    let when = this.anchor.ctx + (chunkStart(k) - this.anchor.media) / rate + lead;
-    let offset = lead * rate; // seconds into the chunk
+    const start = Math.max(chunk.validFrom, chunkStart(k));
+    let when = contextAt(this.anchor, start);
+    let offset = start - chunkStart(k);
     if (when < now) {
-      offset += (now - when) * rate;
+      offset = Math.max(offset, mediaAt(this.anchor, now) - chunkStart(k));
       when = now;
     }
     if (offset >= chunk.buffer.duration) return;
@@ -615,7 +630,10 @@ export class Session {
     } else {
       source = ctx.createBufferSource();
       source.buffer = chunk.buffer;
-      source.playbackRate.value = rate;
+      if (correction && when < this.anchor.ctx) {
+        source.playbackRate.value = correction;
+        source.playbackRate.setValueAtTime(rate, this.anchor.ctx);
+      } else source.playbackRate.value = rate;
       source.connect(this.bus);
       source.start(when, offset);
     }
@@ -625,6 +643,37 @@ export class Session {
       if (this.sources.get(k) === source) this.sources.delete(k);
     };
     if (DEBUG && this.stats.firstAudioMs === null) this.stats.firstAudioMs = performance.now() - this.stats.started;
+  }
+
+  // Firefox reports the playhead in steps. A single late reading can be
+  // much farther off than the typical offset that triggered the correction.
+  steadyDrift() {
+    const readings = [...this.recentDrift].sort((a, b) => a - b);
+    const mid = readings.length / 2;
+    return (readings[mid - 1] + readings[mid]) / 2;
+  }
+
+  // A small jump in either direction repeats or drops part of a word. Keep
+  // the active voice running and bring it gradually back to the picture.
+  correctDrift(now, expected, drift) {
+    const correction = 1 + drift / CORRECTION_SECONDS;
+    const end = now + CORRECTION_SECONDS;
+    this.anchor.started ??= this.anchor.ctx;
+    this.anchor.ctx = end;
+    this.anchor.media = expected + drift + CORRECTION_SECONDS;
+    this.anchor.correction = correction;
+    for (const [k, source] of [...this.sources]) {
+      if (chunkStart(k) > expected + SCHEDULE_LEAD) {
+        // Its start time was set on the old clock. Leave playing chunks alone.
+        this.unschedule(k);
+        this.schedule(k);
+      } else {
+        source.playbackRate.setValueAtTime(correction, now);
+        source.playbackRate.setValueAtTime(1, end);
+      }
+    }
+    this.recentDrift = [];
+    this.trace({ e: "adjust", rate: correction });
   }
 
   // Make time-stretched audio up to STRETCH_AHEAD past the context's clock.
@@ -864,7 +913,8 @@ export class Session {
         // The drift first: the page holds video.currentTime still within a
         // task while the audio clock moves on, so time spent making audio
         // before reading both would look like drift.
-        const expected = this.anchor.media + (this.graph.ctx.currentTime - this.anchor.ctx) * this.anchor.rate;
+        const ctxTime = this.graph.ctx.currentTime;
+        const expected = mediaAt(this.anchor, ctxTime);
         const drift = video.currentTime - expected;
         if (DEBUG) {
           this.stats.drift.push(Math.round(drift * 1000));
@@ -878,10 +928,16 @@ export class Session {
           (this.recentDrift.every((d) => d > DRIFT_STEADY) || this.recentDrift.every((d) => d < -DRIFT_STEADY)) &&
           !(performance.now() - (this.steadyAt ?? -Infinity) < 20000); // not again if it did not help
         if (this.driftStrikes >= 2 || steady) {
+          const offset = IN_FIREFOX && this.anchor.rate === 1 && steady && this.driftStrikes < 2
+            ? this.steadyDrift() : null;
           this.driftStrikes = 0;
           if (steady) this.steadyAt = performance.now();
           this.trace({ e: "drift", ms: Math.round(drift * 1000), steady });
-          this.resync();
+          if (offset !== null && Math.abs(offset) <= DRIFT_LIMIT) {
+            this.correctDrift(ctxTime, expected, offset);
+          } else {
+            this.resync();
+          }
         } else {
           for (let i = k; i <= k + 2; i++) this.schedule(i);
           this.fillStretched();

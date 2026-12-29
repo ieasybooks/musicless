@@ -52,7 +52,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       createBufferSource: () => {
         const source = {
           context: c,
-          playbackRate: { value: 1 },
+          playbackRate: { value: 1, events: [], setValueAtTime(value, when) { this.events.push([value, when]); } },
           connect(dest) {
             if (dest?.context && dest.context !== c) throw new Error("InvalidAccessError: mismatched AudioContext");
           },
@@ -719,6 +719,102 @@ test("Firefox cancels its post-buffer check when playback stops or stays frozen"
     poll();
     assert.equal(started.length, 0, action);
   }
+});
+
+// Replay Firefox's stepped clock against the original voice. The last
+// reading can be 53 ms off even though the middle of the group is 32 ms.
+function firefoxDrift() {
+  const run = firefoxStart(0.011333);
+  const { session, ctx, advance, video, engine, marker } = run;
+  marker.onended();
+  for (const k of [1, 2]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  const { ctx: start, media } = session.anchor;
+  return { ...run, tick(error) {
+    advance(250);
+    ctx.currentTime += 0.25;
+    video.currentTime = media + (ctx.currentTime - start) + error;
+    session.tick();
+  } };
+}
+
+for (const sign of [-1, 1]) {
+  test(`Firefox corrects steady drift without a ${sign < 0 ? "repeat" : "skip"} on the last noisy reading`, () => {
+    const { session, started, tick, video } = firefoxDrift();
+    const voice = session.sources.get(0);
+    const next = session.sources.get(1);
+    for (const blocks of [2, 3, 3, 4, 2, 3, 4, 5]) tick(sign * blocks * 512 / 48000);
+    assert.equal(session.sources.get(0), voice, "keep the current word playing");
+    const [[speed, from], [normal, end]] = voice.playbackRate.events;
+    assert.equal(normal, 1);
+    assert.ok(Math.abs(speed - 1) <= 0.0045);
+    assert.ok(Math.abs((speed - 1) * (end - from) - sign * 0.032) < 1e-7);
+    assert.ok(next.stopped < end, "the next chunk was scheduled on the old clock");
+    const upcoming = started.find(item => item.source === session.sources.get(1));
+    const position = video.currentTime - sign * 5 * 512 / 48000;
+    assert.ok(Math.abs(position + (upcoming.when - from) * speed - grid.chunkStart(1)) < 1e-7);
+    assert.equal(upcoming.source.playbackRate.value, speed);
+    assert.deepEqual(upcoming.source.playbackRate.events, [[1, end]]);
+    for (let i = 0; i < 42; i++) tick(sign * 0.032);
+    assert.ok(Math.abs(session.recentDrift.at(-1)) < 1e-7);
+    assert.equal(session.sources.get(1), upcoming.source);
+    assert.equal(video.playbackRate, 1);
+  });
+}
+
+test("Firefox keeps the buffering fade on the corrected clock and only counts a late start once", () => {
+  for (const laterChunk of [false, true]) {
+    const { session, video, ctx, tick } = firefoxDrift();
+    for (let i = 0; i < 8; i++) tick(0.025);
+    const elapsed = laterChunk ? 3 : 0.5;
+    ctx.currentTime += elapsed;
+    video.currentTime += elapsed * 1.0025;
+    let end;
+    session.bus.gain.linearRampToValueAtTime = (_, when) => { end = when; };
+    video.dispatchEvent(new Event("waiting"));
+    const delay = laterChunk ? 0 : 0.011333;
+    assert.ok(Math.abs(end - ctx.currentTime - (0.025 / 1.0025 + delay)) < 1e-7);
+  }
+});
+
+test("Firefox still restarts for two large errors on the same clock, including during a correction", () => {
+  for (const correcting of [false, true]) {
+    const { session, video, tick } = firefoxDrift();
+    if (correcting) {
+      for (let i = 0; i < 8; i++) tick(0.025);
+    } else {
+      tick(0.08);
+      video.dispatchEvent(new Event("playing"));
+    }
+    const voice = session.sources.get(0);
+    const error = correcting ? 0.08 : 0;
+    tick(error);
+    assert.equal(session.sources.get(0), voice, "count only strikes since the last start");
+    tick(error);
+    assert.notEqual(session.sources.get(0), voice);
+    assert.equal(session.anchor.media, video.currentTime);
+    assert.equal(session.anchor.correction, undefined);
+  }
+});
+
+test("Firefox leaves alternating clock noise alone and keeps the selected playback speed", () => {
+  const { session, video, ctx, advance, tick } = firefoxDrift();
+  const voice = session.sources.get(0);
+  for (const reading of [-0.02, 0.02, -0.04, 0.04, -0.053, 0, -0.02, -0.03]) tick(reading);
+  assert.equal(session.sources.get(0), voice);
+  assert.deepEqual(voice.playbackRate.events, []);
+  video.playbackRate = 1.5;
+  video.preservesPitch = false;
+  video.dispatchEvent(new Event("ratechange"));
+  const fast = session.sources.get(0);
+  const { ctx: from, media } = session.anchor;
+  for (let i = 0; i < 8; i++) {
+    advance(100);
+    ctx.currentTime += 0.1;
+    video.currentTime = media + (ctx.currentTime - from) * 1.5 + 0.02;
+    session.tick();
+  }
+  assert.notEqual(session.sources.get(0), fast);
+  assert.equal(session.sources.get(0).playbackRate.value, 1.5);
 });
 
 test("other browsers still start the voice on playing after a stall", () => {

@@ -95,9 +95,19 @@ faster than playback.
 
 Separated chunks are scheduled with Web Audio against an anchor (an audio
 clock time and the video's media time at that moment). The video's clock is
-checked four times a second: drift beyond 45 ms re-anchors at once, and a
-steady offset beyond 15 ms for two seconds re-anchors too (at most every 20 s;
-an anchor taken just before the audio device restarts can be a little early).
+checked four times a second. Two consecutive readings beyond 45 ms start
+the voice again at the picture's position. Musicless also corrects a steady
+offset above 15 ms in the same direction for eight readings, at most once
+every 20 s.
+
+Firefox reports the playhead in steps. Restarting speech on the last
+reading can repeat or skip part of a word. At normal speed, Musicless
+uses the median of the eight readings for a steady offset. If it is
+within 45 ms, the current voice stays playing and the next chunks follow
+the adjusted clock. Musicless changes the voice's speed by up to 0.45%
+for ten seconds. This slightly changes pitch. The video speed stays
+the same.
+
 A clock that stops (stall, buffering) stops the voices. Firefox can report
 `playing` while the picture and sound are still frozen. After Play, a seek,
 a stall or a hold, Musicless waits for the video clock to move or the
