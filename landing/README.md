@@ -32,7 +32,7 @@ The About, Privacy policy, Terms of use and Contact & support pages
 page and language: line 1 is the title, line 2 the lead paragraph, `## ` starts
 a section heading and every other line is a paragraph. Links are
 `[label](href)`, and `tab:privacy` links to the privacy policy in the same
-language. The **Last updated** line of the privacy policy and terms is in
+language. The privacy policy and terms have separate **Last updated** dates in
 [content.mjs](content.mjs). Change their text only to an approved version, and
 update `tests/fixtures/landing-pages.txt` to match: the landing tests compare
 every page with it word for word.

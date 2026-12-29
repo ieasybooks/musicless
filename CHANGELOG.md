@@ -5,41 +5,53 @@ All notable changes to the Musicless extension are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-
-- The keyboard shortcut Alt+M (Option+M on a Mac) removes or
-  restores the music on the video you are watching, like the button on the
-  player. The button's tooltip shows it. It does nothing while you type in a
-  text box.
-
-### Fixed
-
-- Seeking to the end while Musicless prepares the audio no longer restarts
-  the video. Removing the player during that wait leaves it paused.
-- Videos whose picture lasts slightly longer than the sound can finish
-  without getting stuck just before the end.
-
-## [1.2.0] - 2026-12-23
+## [1.2.0] - Unreleased
 
 ### Added
 
 - Musicless for Safari on Mac, iPhone and iPad, as an app for macOS, iOS and
   iPadOS in English and Arabic. iPhone and iPad need version 26.2 or later.
+- Press Alt+M (Option+M on a Mac) to remove or restore music in the visible
+  video. The shortcut appears in the player button's tooltip and stays
+  inactive while you type.
 - Setup in Safari takes one switch in Safari Settings and one tap in Safari,
   which asks for YouTube in a single prompt (Always Allow). The app guides the
   first step, and the Musicless page comes forward in Safari until setup is
   done. Started from a video’s button, it ends with Back to the video, which
   returns to where the video was.
-- In Safari, a YouTube link opened from another app runs in Enhanced Security
-  mode, where Musicless is too slow. After a few seconds, Musicless reloads the
-  page, which leaves that mode.
+- If Safari opens a YouTube link in Enhanced Security mode and removal is
+  too slow, Musicless can reload the page to leave that mode. If removal is
+  off by default, it asks first because reloading can restore the original sound.
 - In Safari, when you allow Musicless from Safari’s own menu while a video
   plays, the player says that Musicless is on and offers Reload page.
 
+### Changed
+
+- Musicless uses less CPU time to prepare audio for the model and turn the
+  result back into sound.
+- Musicless keeps more of the audio you just heard ready so you can jump
+  back farther without waiting for it to be processed again.
+- Player animations respect your device's reduced motion setting.
+
 ### Fixed
 
+- Returning to the same video in Safari keeps your music removal choice
+  when YouTube replaces the video source. Playback waits for speech to be ready.
+- In Firefox, speech is less likely to skip or repeat after buffering.
+- When a video changes audio format, seeking back uses the right format for
+  that part of the video. A cancelled seek can no longer cause a false
+  unsupported format error.
+- Pausing or seeking just as speech starts no longer lets a brief burst of
+  the old audio play at full volume. Chrome also handles brief timing changes
+  after a seek without unnecessarily restarting speech.
+- Seeking to the end while Musicless prepares the audio no longer restarts
+  the video. Removing the player during that wait leaves it paused.
+- Videos whose picture lasts slightly longer than the sound can finish
+  without getting stuck just before the end.
+- Back to the video returns to the player that opened setup and leaves a
+  different video alone. Rewinding to the start no longer restores an old position.
+- If your browser cannot save a setting during setup or in the popup,
+  Musicless lets you know so you can try again.
 - On phones, the buttons in the recovery dialog take taps on YouTube’s mobile
   site and in YouTube players embedded in other sites. In embedded players, the
   dialog and the “Removing music” note also show above YouTube’s start screen

@@ -6,8 +6,6 @@
 import { readFileSync } from 'node:fs';
 
 export const slugs = ['about', 'privacy', 'terms', 'support'];
-// The pages that show their "Last updated" line.
-export const dated = ['privacy', 'terms'];
 
 const escape = s => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const link = /\[([^\]]+)\]\(([^)\s]+)\)/g;
