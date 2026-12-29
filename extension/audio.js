@@ -39,12 +39,22 @@ function setAudioSession(type) {
 // takes them back.
 let released = false;
 export function releaseSafariAudio(asleep) {
-  if (!IN_SAFARI || !context || context.state !== "running") return;
+  if (!IN_SAFARI || released || !context || context.state !== "running") return;
+  if (!needsSafariAudio(asleep)) letGo(context);
+}
+
+function needsSafariAudio(asleep) {
   for (const video of document.querySelectorAll("video")) {
     // Another video still plays through it, or waits to (playback-intent.js).
-    if (graphs.get(video)?.silenced && (!video.paused || (video !== asleep && video.dataset.musiclessPlaybackHeld === "1"))) return;
+    if (graphs.get(video)?.silenced && (!video.paused || (video !== asleep && video.dataset.musiclessPlaybackHeld === "1"))) return true;
   }
-  letGo(context);
+  return false;
+}
+
+// A tap to reveal the controls can flush a few milliseconds of old audio
+// from a suspended device. Once released, wait for actual playback demand.
+function resumeOnGesture() {
+  if (!released || needsSafariAudio()) resumeAudio();
 }
 
 function letGo(ctx) {
@@ -82,7 +92,7 @@ export function audioContext() {
     setAudioSession("playback");
     context = new AudioContext({ latencyHint: "playback" });
     for (const type of ["pointerdown", "keydown", "touchend"]) {
-      window.addEventListener(type, resumeAudio, { capture: true, passive: true });
+      window.addEventListener(type, resumeOnGesture, { capture: true, passive: true });
     }
   }
   return context;

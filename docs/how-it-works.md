@@ -113,6 +113,21 @@ to 0.45% for ten seconds. This slightly changes pitch. The video speed
 stays the same. Brief spikes during that adjustment do not restart it.
 A sustained large error still restarts the voice.
 
+Safari at 1× uses the same gradual adjustment for steady offsets up to
+45 ms, based on its latest reading. A full chunk replacing a short one
+follows the adjusted clock too.
+
+A seek or speed change in Safari can briefly stop the picture twice while
+the voice continues. For the first 1.25 s, if the picture falls behind by
+up to 180 ms of playback, Musicless lets it settle for at least 450 ms.
+It then continues from the word already being heard, slowing the voice
+by up to 6% for three seconds to bring it back in sync. SoundTouch keeps
+the pitch when the player requests it. The current voice keeps playing
+while SoundTouch prepares the first slices. Once they are scheduled, the
+two voices crossfade over 10 ms. A second playing event no longer starts
+another copy of the first word. Larger errors and genuine stalls still use
+the normal restart.
+
 A clock that stops (stall, buffering) stops the voices. Firefox can report
 `playing` while the picture and sound are still frozen. After Play, a seek,
 a stall or a hold, Musicless waits for the video clock to move or the
@@ -311,13 +326,27 @@ video.
     interrupts Web Audio in a background tab nor gives up the audio session
     when iOS suspends the page, so back in Safari the context can report
     `running` while its clock stays frozen, and a new context does not start
-    either; or the clock moves and nothing is heard. So in a hidden tab, a video
-    that is paused long enough, or that Musicless is off for, lets go of
-    both (`releaseSafariAudio()`: session type `auto`, context suspended) and
-    `resumeAudio()` takes them back on Play; a frozen clock found while a video
-    plays makes `session.js` hold it while `restartSafariAudio()` lets go and
-    takes them back (the second time with a new context), before failing
-    closed.
+    either. Sometimes the clock moves and nothing is heard. In a hidden tab,
+    Musicless releases the audio session and suspends the context when a video
+    stays paused, stops using removal or loses its source. Other videos that
+    still need the context keep it running. If YouTube discards a hidden watch
+    video, Musicless drops the old play request even when removal was on by
+    default. While checking the replacement's identity, the button keeps
+    showing the saved choice and the original track stays silent. A tap
+    to reveal controls leaves the released audio device asleep unless a
+    video needs it. The Play request wakes it. The replacement waits until the audio clock
+    advances and the voice is ready. If the clock stays frozen, Musicless holds
+    the video and restarts audio, first with the same context and then with a
+    new one. If both fail, the video stays paused with the original sound
+    silenced. Safari can signal playback before the picture moves. Once the
+    hold is released, Musicless waits for 24 ms of video progress at the
+    selected speed before starting the voice. Otherwise the voice can run
+    ahead and repeat a syllable when the clocks are brought back into sync.
+    If the player's initial seek on the replacement is still stuck at metadata
+    after Play, Musicless waits for ready audio and a buffered, seekable target.
+    After 1.5 s in that state it retries the same position once. After another
+    3 s without progress it pauses and offers to reload. It never reloads
+    automatically or moves past the requested position.
   - iPhone Safari's `ManagedMediaSource` loads no more once about 30 s are
     buffered ahead of the playhead, and starts again only below about 10 s, so
     a video held for its next chunk with less than a whole window (about 12 s)

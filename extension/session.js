@@ -28,10 +28,18 @@ const DRIFT_LIMIT = 0.045; // correct after two consecutive readings beyond this
 const DRIFT_STEADY = 0.015; // correct a persistent smaller offset too
 const DRIFT_SAMPLES = 8;
 const CORRECTION_SECONDS = 10; // at most 45 ms over 10 s, or 0.45% at normal speed
+// After a seek or speed change Safari's picture can stop twice, even
+// with a full buffer. Give it time to settle before measuring the loss.
+const SETTLE_SECONDS = 0.45;
+const TRANSITION_SECONDS = 1.25;
+const RECOVERY_SECONDS = 3;
+const MAX_SLOWDOWN = 0.06;
 const HOLD_LIMIT_MS = 30000;
 const GUARDED_MS = 4000; // Safari: still no audio this long into a hold, check for Enhanced Security mode
 const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not come: offer the button
 const UNKNOWN_SOURCE_MS = 2000;
+const RESTORE_RETRY_MS = 1500; // a buffered seek normally finishes before Play
+const RESUME_PROGRESS = 0.024; // seconds of progress, past the brief 17–21 ms starts seen on iPhone
 const FADE_IN_SECONDS = 0.01;
 const SCHEDULE_LEAD = 0.010; // seconds of headroom when starting a voice
 const STALL_MS = 400; // playing, but the clock has not moved for this long
@@ -79,6 +87,21 @@ function sourceOf(video) {
   return objectNames.get(video.srcObject);
 }
 
+// Ads share the address of the watch page. Only match its main player.
+function watchId(video) {
+  if (location.pathname !== "/watch") return null;
+  const player = video.closest("#movie_player");
+  if (!player || player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting")) return null;
+  return new URL(location.href).searchParams.get("v");
+}
+
+function containsTime(ranges, time) {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= time && time < ranges.end(i)) return true;
+  }
+  return false;
+}
+
 // During a small sync correction the anchor is the point where we return
 // to normal speed. On each side the two clocks are related by a fixed rate.
 function mediaAt(anchor, time) {
@@ -110,6 +133,7 @@ export class Session {
     this.anchor = null;
     this.buffering = null; // Firefox: wait for media to move from this position
     this.sourceUrl = null;
+    this.hiddenChoice = null; // a Safari watch video may lose its source while away
     this.streamId = null; // the captured stream
     this.workerId = null; // the worker's copy of it, while attached
     this.attached = false;
@@ -122,6 +146,9 @@ export class Session {
     this.lastClock = -1;
     this.lastClockChange = 0;
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
+    this.restoreSeek = null; // the player's initial seek on a restored Safari watch video
+    this.resumeClock = null; // after hidden source disposal, verify the clock before letting video advance
+    this.pictureWait = null; // then wait for the picture before starting the voice
     this.audioRestarts = 0;
     this.restarting = false; // its frozen AudioContext is being restarted
     this.leavingGuarded = null; // when a reload out of Enhanced Security mode was asked for
@@ -130,6 +157,8 @@ export class Session {
     this.events = [];
     this.disposed = false;
     this.intent = new PlaybackIntent(video, (playing) => {
+      // Resume in the Play gesture itself, before the queued native event.
+      if (playing && this.resumeClock && this.on && this.settings.consented && !this.hiddenChoice) resumeAudio();
       if (playing) this.preparePlayback();
       this.tick();
     });
@@ -140,26 +169,55 @@ export class Session {
       this.listeners.push([type, handler]);
     };
     on("seeking", () => {
+      const seek = this.restoreSeek;
+      if (seek && seek.target === undefined) {
+        // Only the player's paused seek right after metadata, never a later scrub.
+        if (video.paused && !this.intent.wantsPlay && performance.now() - seek.loaded < 1000) {
+          seek.target = video.currentTime;
+        } else {
+          this.restoreSeek = null;
+        }
+      }
+      this.cancelPictureWait();
       this.stopAll();
       this.requested = null; // the current chunk is needed from the new position
       this.wake();
     });
     on("seeked", () => {
+      const restored = this.restoreSeek;
+      this.restoreSeek = null;
+      // A restored seek may finish after Play. Check the picture now,
+      // before the next 250 ms tick can miss the beginning of a word.
+      if (restored && this.resumeClock && this.intent.wantsPlay) return this.tick();
       this.preparePlayback();
+      this.resync({ transition: true });
+    });
+    on("playing", () => {
+      // Play can already have scheduled the first word. A second start a
+      // few ms later mixes two offsets during the fade. Waiting clears the
+      // anchor, so genuine buffering still starts a new voice.
+      if (IN_SAFARI && this.anchor && this.anchor.context === this.graph.ctx &&
+          this.anchor.rate === video.playbackRate && !video.paused) return;
       this.resync();
     });
-    on("playing", () => this.resync());
     on("play", () => {
-      resumeAudio();
+      if (!IN_SAFARI || (this.on && this.settings.consented && this.intent.wantsPlay)) resumeAudio();
       this.wake();
     });
     on("pause", () => {
+      if (video.paused && !this.intent.held) { // ignore a queued pause from our hold
+        this.restoreSeek = null;
+        this.cancelPictureWait();
+      }
       // A pause queued by our hold can arrive after playback resumed.
       if (video.paused || !this.buffering) this.stopAll();
     });
-    on("ratechange", () => this.resync());
+    on("ratechange", () => this.resync({ transition: true }));
     on("waiting", () => this.stopAll({ buffering: true })); // the video is buffering: its clock stops
     on("timeupdate", () => {
+      // Playback continued on the original source. A later change is unrelated.
+      if (this.hiddenChoice?.stage === "hidden" && !document.hidden && !video.paused) this.hiddenChoice = null;
+      if (this.pictureWait?.moving()) this.resync();
       if (video.currentTime !== this.lastClock) this.noteClock();
       if (this.buffering && video.readyState >= 3 && video.currentTime !== this.buffering.media) this.resync();
     });
@@ -169,19 +227,60 @@ export class Session {
     });
     on("loadstart", () => this.checkSource());
     // A reset element fires no pause event: stop what was scheduled at once.
-    on("emptied", () => {
+    const emptied = () => {
+      if (this.hiddenChoice?.stage === "hidden") this.hiddenChoice.stage = "emptied";
       this.stopAll();
       this.checkSource();
-    });
+      // No stream remains to reach the usual background sleep timer. Give up
+      // the device now, before iOS can detach it from a "running" context.
+      if (IN_SAFARI && document.hidden && this.on && this.graph) {
+        releaseSafariAudio(video);
+        this.resumeClock = {};
+      }
+    };
+    on("emptied", emptied);
     on("abort", () => this.stopAll());
     on("encrypted", () => this.fail("protected"));
-    // Safari pauses a muted video when its page is hidden, and plays it again
-    // when the page shows, even if the user paused it in between. One that only
-    // Musicless mutes can be heard, so it does what the user wants instead.
+    // YouTube can remove src and lose duration during visibilitychange, before
+    // the event reaches document's bubble listeners. Remember the choice first.
+    this.onHide = () => {
+      if (document.hidden) this.restoreSeek = null;
+      if (document.hidden && this.sourceUrl && !this.hiddenChoice) {
+        // Even with default On, the discarded source can leave a play request
+        // that a touch to reveal the controls would otherwise release.
+        const id = this.settings.consented && (this.on || this.settings.autoStart) && watchId(video);
+        if (id && this.sourceUrl.startsWith("blob:") && !video.ended && Number.isFinite(video.duration) && video.duration > 0) {
+          this.hiddenChoice = { id, url: this.sourceUrl, duration: video.duration, on: this.on, stage: "hidden" };
+        }
+      }
+    };
+    // WebKit pauses muted videos on hide and can restart them on return.
+    // Restore user intent only while the same source is still present.
     this.onVisibility = () => {
+      if (this.hiddenChoice) {
+        if (this.hiddenChoice.stage !== "hidden") return;
+        // Cancel a pending hold before a capture update can release it.
+        if (!video.src && !Number.isFinite(video.duration)) return emptied();
+        if (video.src !== this.hiddenChoice.url) return;
+      }
       if (video.dataset.musiclessNativeSilence === "1" && !isMuted(video) && video.volume > 0) this.intent.restore();
     };
-    if (IN_SAFARI) document.addEventListener("visibilitychange", this.onVisibility);
+    if (IN_SAFARI) {
+      window.addEventListener("visibilitychange", this.onHide, true);
+      document.addEventListener("visibilitychange", this.onVisibility);
+      on("ended", () => { this.hiddenChoice = null; });
+      on("loadedmetadata", () => {
+        const choice = this.hiddenChoice;
+        if (choice?.stage !== "loading" || sourceOf(video) !== this.sourceUrl) return;
+        this.hiddenChoice = null;
+        const same = choice.id === watchId(video) && Math.abs(video.duration - choice.duration) < 0.1;
+        if (same) this.intent.cancel(); // a native play event may still be queued
+        if (same && choice.on && this.resumeClock) this.restoreSeek = { id: choice.id, loaded: performance.now() };
+        const remove = same ? choice.on : this.settings.autoStart;
+        if (!remove) this.turnOff();
+        else this.update();
+      });
+    }
     capture.watch(this);
     this.timer = setInterval(() => this.tick(), TICK_MS);
     this.checkSource();
@@ -198,11 +297,17 @@ export class Session {
       return;
     }
     if (this.failure) return;
+    if (this.hiddenChoice?.stage === "loading") {
+      this.hiddenChoice.on = !this.hiddenChoice.on;
+      this.update();
+      return;
+    }
     if (this.on) this.turnOff();
     else this.turnOn();
   }
 
   turnOn() {
+    this.hiddenChoice = null;
     resumeAudio();
     this.on = true;
     this.failure = null;
@@ -211,6 +316,7 @@ export class Session {
   }
 
   turnOff() {
+    this.hiddenChoice = null;
     this.on = false;
     this.failure = null;
     this.stopProcessing();
@@ -237,6 +343,7 @@ export class Session {
 
   // The user turned Musicless on, or off again (the welcome page, the popup).
   consentChanged() {
+    this.hiddenChoice = null;
     this.failure = null;
     if (this.settings.consented) {
       if (this.on && this.sourceUrl) this.startSource();
@@ -253,7 +360,10 @@ export class Session {
     this.disposed = true;
     clearInterval(this.timer);
     for (const [type, handler] of this.listeners) this.video.removeEventListener(type, handler);
-    document.removeEventListener("visibilitychange", this.onVisibility);
+    if (IN_SAFARI) {
+      window.removeEventListener("visibilitychange", this.onHide, true);
+      document.removeEventListener("visibilitychange", this.onVisibility);
+    }
     this.capture.unwatch(this);
     this.stopProcessing();
     releaseRoute(this.video);
@@ -266,14 +376,26 @@ export class Session {
   // Follow the element's current Media Source: a new one is a new video or an ad.
   checkSource() {
     if (this.disposed) return;
-    const url = sourceOf(this.video);
+    const choice = this.hiddenChoice;
+    const current = sourceOf(this.video);
+    // iPhone can still report the discarded blob in currentSrc at emptied.
+    // Waiting for its capture to reopen would cause a false reload dialog.
+    const url = choice?.stage === "emptied" && current === choice.url && this.video.src !== current ? "" : current;
     if (url !== this.sourceUrl) {
       this.stopProcessing();
       this.sourceUrl = url;
       this.failure = null; // a failure belonged to the previous source
       this.stats.firstAudioMs = null;
-      // Player choices belong to one video; each new source uses the default.
-      if (url) this.on = this.settings.autoStart;
+      if (url) {
+        // Only the first replacement can be the same video. Keep the original
+        // silent until its duration and watch ID confirm the match.
+        if (choice?.stage === "emptied" && url.startsWith("blob:") && choice.id === watchId(this.video)) {
+          choice.stage = "loading";
+        } else {
+          this.hiddenChoice = null;
+        }
+        this.on = this.settings.autoStart || !!this.hiddenChoice;
+      }
       if (this.on && url) this.startSource();
       else if (this.graph && !this.on) setOriginalAudible(this.graph, true);
     } else if (this.on && !this.failure && !this.streamId && url) {
@@ -312,6 +434,8 @@ export class Session {
 
   // Stop separating (the stream, scheduled audio and chunks); keeps on/off and routing.
   stopProcessing() {
+    this.restoreSeek = null;
+    this.cancelPictureWait();
     this.detach();
     this.stopAll();
     this.chunks.clear();
@@ -425,6 +549,7 @@ export class Session {
   // ---- playback ---------------------------------------------------------------
 
   addChunk(message) {
+    const partial = IN_SAFARI && this.chunks.get(message.k)?.short && this.sources.get(message.k);
     const ctx = this.graph.ctx;
     let buffer = null;
     if (!message.silent) {
@@ -439,8 +564,22 @@ export class Session {
     }
     this.chunks.set(message.k, { buffer, validFrom: message.validFrom, cut: message.cut, print: message.print, short: !!message.short });
     this.unchecked.delete(message.k);
-    if (this.sources.has(message.k) || (this.anchor && this.anchor.context !== ctx)) this.resync();
-    else if (this.anchor) this.schedule(message.k);
+    if (partial && this.anchor?.context === ctx && (this.anchor.rate === 1 || this.anchor.recovering) &&
+        !this.video.paused && !this.video.seeking && this.video.readyState >= 3) {
+      // Extending a short Safari chunk must not reset a correction in progress.
+      // If it is already playing, switch at the new source's first sample.
+      this.sources.delete(message.k);
+      const when = this.schedule(message.k);
+      if (when !== undefined && when <= ctx.currentTime + SCHEDULE_LEAD) partial.stop(when);
+      else {
+        partial.stop();
+        partial.disconnect();
+      }
+    } else if (this.sources.has(message.k) || (this.anchor && this.anchor.context !== ctx)) {
+      this.resync();
+    } else if (this.anchor) {
+      this.schedule(message.k);
+    }
     this.tick();
   }
 
@@ -483,35 +622,45 @@ export class Session {
       const media = this.video.currentTime;
       this.buffering = { media, tail: wait?.media === media ? wait.tail : 0 };
     }
-    if (this.sources.size) {
-      this.trace({ e: "stop", n: this.sources.size });
-      const bus = this.bus;
-      const busCtx = bus.context;
-      if (busCtx.state !== "closed") {
-        const now = busCtx.currentTime;
-        let stopAt = now + 8 * FADE_SECONDS;
-        const end = this.bufferingEnd(busCtx, now, stopAt);
-        if (end !== null) {
-          stopAt = Math.max(stopAt, end);
-          bus.gain.setValueAtTime(1, end - FADE_SECONDS);
-          bus.gain.linearRampToValueAtTime(0, end);
-        } else {
-          bus.gain.setTargetAtTime(0, now, FADE_SECONDS);
-        }
-        for (const source of this.sources.values()) {
-          try {
-            source.stop(stopAt);
-          } catch {
-            // already stopped
-          }
-        }
-        setTimeout(() => bus.disconnect(), 200);
-      }
-    }
+    if (this.sources.size) this.fadeOut(this.bus, this.sources);
     this.bus = null;
     this.sources.clear();
     this.anchor = null;
     if (!keepClock) this.ctxClock = null;
+  }
+
+  fadeOut(bus, sources, replacement) {
+    this.trace({ e: "stop", n: sources.size });
+    const busCtx = bus.context;
+    if (busCtx.state === "closed") return;
+    const now = busCtx.currentTime;
+    let stopAt = now + 8 * FADE_SECONDS;
+    if (replacement) {
+      const start = now + SCHEDULE_LEAD;
+      const end = start + FADE_IN_SECONDS;
+      bus.gain.setValueAtTime(1, start);
+      bus.gain.linearRampToValueAtTime(0, end);
+      replacement.gain.setValueAtTime(0, start);
+      replacement.gain.linearRampToValueAtTime(1, end);
+    } else {
+      if (IN_SAFARI) bus.gain.cancelScheduledValues(now); // no pending fade-in after a stop
+      const end = this.bufferingEnd(busCtx, now, stopAt);
+      if (end !== null) {
+        stopAt = Math.max(stopAt, end);
+        bus.gain.setValueAtTime(1, end - FADE_SECONDS);
+        bus.gain.linearRampToValueAtTime(0, end);
+      } else {
+        bus.gain.setTargetAtTime(0, now, FADE_SECONDS);
+      }
+    }
+    for (const source of sources.values()) {
+      try {
+        source.stop(stopAt);
+      } catch {
+        // already stopped
+      }
+    }
+    setTimeout(() => bus.disconnect(), 200);
   }
 
   // The playhead last moved now: a resumed video is not still "stalled".
@@ -580,7 +729,7 @@ export class Session {
     };
   }
 
-  resync({ soundReturned = false } = {}) {
+  resync({ soundReturned = false, transition = false } = {}) {
     const video = this.video;
     const wait = this.buffering;
     if (wait && this.attached && !soundReturned && !video.paused && !video.seeking && video.currentTime === wait.media) {
@@ -589,11 +738,20 @@ export class Session {
     }
     this.stopAll({ keepClock: true });
     if (!this.on || this.failure || !this.attached || video.paused || video.seeking || video.readyState < 3) return;
+    if (this.resumeClock) return; // a queued playing event can also precede the audio check
+    const restored = !!this.pictureWait;
+    if (restored) {
+      if (!this.pictureWait.moving()) return;
+      this.cancelPictureWait();
+    }
     this.noteClock();
     if (DEBUG) this.stats.resyncs++;
-    if (IN_FIREFOX) this.driftStrikes = 0;
+    if (IN_SAFARI || IN_FIREFOX) this.driftStrikes = 0;
     this.recentDrift = [];
     this.trace({ e: "resync", rate: video.playbackRate });
+    // The first frame already took the scheduling lead. Start immediately
+    // and include the preceding 10 ms so we keep the beginning of the word.
+    const rate = video.playbackRate;
     // Firefox can report the first frame just before the audio. Reserve
     // the usual scheduling lead in real time, without skipping any of
     // the word at the frozen position. A later frame uses the live clock.
@@ -603,26 +761,57 @@ export class Session {
     // the stop and leave room for the audio device to start.
     const tail = resume && wait.tail
       ? Math.min(wait.tail, DRIFT_LIMIT - SCHEDULE_LEAD - (video.currentTime - wait.media)) : 0;
-    const media = resume ? wait.media - tail : video.currentTime;
-    const ctx = this.graph.ctx;
-    this.anchor = { context: ctx, ctx: ctx.currentTime + (resume && !tail ? SCHEDULE_LEAD : 0), media, rate: video.playbackRate };
-    const k = chunkIndex(media);
-    // Inside a crossfade the previous chunk's tail is still audible.
-    for (let i = chunkIndex(Math.max(0, media - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i, tail > 0);
+    const playhead = resume ? wait.media - tail : video.currentTime;
+    const media = restored ? playhead - SCHEDULE_LEAD * rate : playhead;
+    const context = this.graph.ctx;
+    const now = context.currentTime;
+    this.anchor = { context, ctx: now + (resume && !tail ? SCHEDULE_LEAD : 0), media, rate };
+    if (IN_SAFARI && transition) this.anchor.transitionStart = now;
+    this.scheduleFrom(media, restored || tail > 0);
     if (resume && this.sources.has(chunkIndex(media))) this.measureStart(this.anchor);
   }
 
-  schedule(k, immediate = false) {
+  // The audio clock runs while SoundTouch prepares the first slices. Keep
+  // the current voice playing until its replacement is queued, then fade
+  // both on the same clock. Starting the fade before that can leave a gap.
+  correctTransition(now, expected) {
+    const { bus, sources, anchor } = this;
+    const { context, rate } = anchor;
+    const picture = this.video.currentTime;
+    const next = context.createGain();
+    next.gain.value = 0;
+    next.connect(this.graph.output);
+    this.bus = next;
+    this.sources = new Map();
+    this.recentDrift = [];
+    this.anchor = {
+      context, rate, recovering: true,
+      correction: rate + (picture - expected) / RECOVERY_SECONDS,
+      ctx: now + RECOVERY_SECONDS,
+      media: picture + rate * RECOVERY_SECONDS,
+    };
+    try {
+      this.scheduleFrom(expected);
+    } finally {
+      this.fadeOut(bus, sources, this.bus);
+    }
+  }
+
+  scheduleFrom(media, restored = false) {
+    const k = chunkIndex(media);
+    // Inside a crossfade the previous chunk's tail is still audible.
+    for (let i = chunkIndex(Math.max(0, media - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i, restored);
+  }
+
+  schedule(k, restored = false) {
     const chunk = this.chunks.get(k);
     if (!chunk?.buffer || this.unchecked.has(k) || this.sources.has(k) || !this.anchor || this.anchor.context !== this.graph.ctx) return;
     // Only chunks around the playhead; later ones are scheduled as playback nears them.
-    const time = immediate ? this.anchor.media : this.video.currentTime;
+    const time = restored ? this.anchor.media : this.video.currentTime;
     if (k < chunkIndex(Math.max(0, time - OVERLAP_SECONDS)) || k > chunkIndex(time) + 2) return;
     const { rate, correction } = this.anchor;
-    // Like the page's own audio, keep the voice's pitch when sped up or slowed down.
-    const stretched = rate !== 1 && this.video.preservesPitch !== false;
     const ctx = this.graph.ctx;
-    const now = ctx.currentTime + (immediate ? 0 : SCHEDULE_LEAD);
+    const now = ctx.currentTime + (restored ? 0 : SCHEDULE_LEAD);
     // Before validFrom the chunk holds no captured audio: it starts there.
     const start = Math.max(chunk.validFrom, chunkStart(k));
     let when = contextAt(this.anchor, start);
@@ -632,6 +821,9 @@ export class Session {
       when = now;
     }
     if (offset >= chunk.buffer.duration) return;
+    // Preserve pitch during recovery, even when returning to 1×.
+    const recovering = this.anchor.recovering && when < this.anchor.ctx;
+    const stretched = (rate !== 1 || recovering) && this.video.preservesPitch !== false;
     if (stretched && when > now + STRETCH_AHEAD) return; // made when playback nears it (tick)
     if (!this.bus) {
       // Each playback run fades in, so re-anchoring crossfades instead of cutting.
@@ -644,7 +836,8 @@ export class Session {
     if (stretched) {
       // Made from where playback is, a slice at a time: the first slices now.
       try {
-        source = new StretchedPlayback(chunk.buffer, offset, rate, when, this.bus);
+        source = new StretchedPlayback(chunk.buffer, offset, rate, when, this.bus,
+          recovering ? { tempo: correction, until: this.anchor.ctx } : null);
         source.fill(now + STRETCH_FIRST);
       } catch (error) {
         this.fail("error", `speed change failed: ${error.message}`);
@@ -666,6 +859,7 @@ export class Session {
       if (this.sources.get(k) === source) this.sources.delete(k);
     };
     if (DEBUG && this.stats.firstAudioMs === null) this.stats.firstAudioMs = performance.now() - this.stats.started;
+    return when;
   }
 
   // Firefox reports the playhead in steps. A single late reading can be
@@ -685,6 +879,7 @@ export class Session {
     this.anchor.ctx = end;
     this.anchor.media = expected + drift + CORRECTION_SECONDS;
     this.anchor.correction = correction;
+    this.anchor.recovering = false;
     for (const [k, source] of [...this.sources]) {
       if (chunkStart(k) > expected + SCHEDULE_LEAD) {
         // Its start time was set on the old clock. Leave playing chunks alone.
@@ -748,8 +943,65 @@ export class Session {
     });
   }
 
+  cancelPictureWait() {
+    if (this.pictureWait) clearInterval(this.pictureWait.timer);
+    this.pictureWait = null;
+  }
+
+  // Safari can send playing before the restored picture moves. Starting
+  // speech then puts it ahead, so the next drift correction repeats it.
+  // Check promptly for the first frame, then rely on timeupdate on a stall.
+  waitForPicture() {
+    const video = this.video;
+    const from = video.currentTime;
+    const moving = () => video.currentTime >= from + RESUME_PROGRESS * video.playbackRate;
+    const since = performance.now();
+    const timer = setInterval(() => {
+      if (performance.now() - since >= STALL_MS) clearInterval(timer);
+      if (moving()) this.resync();
+    }, 4);
+    this.pictureWait = { moving, timer };
+  }
+
+  // On iPhone the restored video can stay at HAVE_METADATA, seeking
+  // forever inside a full buffer. Once the user has started playback and
+  // the voice is ready, retry the exact position once. Never skip ahead.
+  checkRestoreSeek(ready) {
+    const { video, restoreSeek: seek } = this;
+    const time = video.currentTime;
+    if (!video.seeking || time !== seek.target || video.ended || document.hidden ||
+        video.src !== this.sourceUrl || sourceOf(video) !== this.sourceUrl || watchId(video) !== seek.id) {
+      this.restoreSeek = null;
+      return;
+    }
+    if (!ready || video.paused || video.readyState !== 1 ||
+        !containsTime(video.buffered, time) || !containsTime(video.seekable, time)) {
+      seek.since = null;
+      return;
+    }
+    const now = performance.now();
+    seek.since ??= now;
+    if (now - seek.since < (seek.retried ? AUDIO_START_MS : RESTORE_RETRY_MS)) return;
+    if (!seek.retried) {
+      seek.retried = true;
+      seek.since = now;
+      try {
+        video.currentTime = time;
+        return;
+      } catch {
+        // A rejected seek needs the same user-controlled recovery.
+      }
+    }
+    this.fail("audio", "the restored video did not finish seeking");
+  }
+
   // Safari: the video waits while its frozen AudioContext starts again.
   restartAudio() {
+    if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
+      this.fail("audio", "the audio clock stopped");
+      return;
+    }
+    this.audioRestarts++;
     this.ctxClock = null;
     this.restarting = true;
     this.hold();
@@ -770,6 +1022,9 @@ export class Session {
 
   tick() {
     if (this.disposed) return;
+    // After disposal neither a pending hold nor an automatic play before
+    // metadata should start the replacement. A fresh Play works once identified.
+    if (this.hiddenChoice && this.hiddenChoice.stage !== "hidden") this.intent.cancel();
     if (this.on && this.settings.consented && !this.failure && !chrome.runtime?.id) this.fail("updated");
     if (IN_SAFARI && this.on && this.settings.consented && this.graph &&
         this.video.dataset.musiclessNativeSilence !== "1") {
@@ -862,7 +1117,31 @@ export class Session {
     // or while the browser keeps the audio from playing (until a click).
     // A held video waits for a few seconds of audio, not to be held again at once.
     if (IN_SAFARI && this.graph.ctx.state === "closed") this.graph = routeElement(video);
-    const blocked = this.graph.ctx.state !== "running" || this.restarting;
+    const ctx = this.graph.ctx;
+    const running = ctx.state === "running" && !this.restarting;
+    // A replacement can already have its voice buffered while the old audio
+    // clock is frozen. Require movement after Play and after each restart.
+    const clock = this.resumeClock;
+    let clockMoved = false;
+    if (clock) {
+      if (!running || !playing || !audible) {
+        clock.context = null;
+      } else if (clock.context !== ctx) {
+        clock.context = ctx;
+        clock.time = ctx.currentTime;
+        clock.since = performance.now();
+        // A healthy device need not wait for the next 250 ms tick.
+        setTimeout(() => { if (this.resumeClock === clock) this.tick(); }, 40);
+      } else if (ctx.currentTime > clock.time) {
+        clockMoved = true;
+        this.audioRestarts = 0;
+      } else if (performance.now() - clock.since >= TICK_MS) {
+        clock.context = null;
+        this.restartAudio();
+        return;
+      }
+    }
+    const blocked = !running || (playing && audible && !!clock && !clockMoved);
     // Still no sound after the user's click (an audio device that stays gone,
     // a browser that refuses): fail closed, so the panel offers a way out.
     if (!blocked) this.blockedClick = null;
@@ -874,6 +1153,10 @@ export class Session {
     const here = this.chunks.get(k);
     const needed = !blocked && this.playable(k, time) && !(here.short && time > here.cut - lead) &&
       (k >= last || time < chunkStart(k + 1) - lead || this.playable(k + 1, chunkStart(k + 1)));
+    if (clockMoved && needed && !video.seeking) {
+      this.resumeClock = null;
+      this.waitForPicture();
+    }
     // Chrome only fires ended if the seek to the end finishes while playing.
     // Release during the seek, before play() would rewind an ended video.
     if (needed || !playing || !audible || (video.seeking && video.duration > 0 && time >= video.duration)) {
@@ -884,6 +1167,10 @@ export class Session {
     } else if (video.readyState >= 3 || this.intent.held || blocked) {
       // A video still buffering is left to the site until it could play.
       this.hold();
+    }
+    if (this.restoreSeek?.target !== undefined) {
+      this.checkRestoreSeek(playing && audible && needed && clockMoved);
+      if (this.failure) return;
     }
     if (blocked) this.holdStarted = performance.now(); // waiting for the user, not for Musicless
     // Safari opens a link from another app in Enhanced Security mode, where
@@ -924,11 +1211,6 @@ export class Session {
             if (this.ctxClock?.context === this.graph.ctx && ctxTime > this.ctxClock.time) this.audioRestarts = 0;
             this.ctxClock = { context: this.graph.ctx, time: ctxTime, at: now, media: video.currentTime };
           } else if (now - this.ctxClock.at >= FROZEN_CTX_MS && video.currentTime > this.ctxClock.media + 0.25) {
-            if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
-              this.fail("audio", "the audio clock stopped");
-              return;
-            }
-            this.audioRestarts++;
             this.restartAudio();
             return;
           }
@@ -938,7 +1220,11 @@ export class Session {
         // before reading both would look like drift.
         const ctxTime = this.graph.ctx.currentTime;
         const expected = mediaAt(this.anchor, ctxTime);
-        const drift = video.currentTime - expected;
+        // During a planned slowdown compare the picture with its projected
+        // clock. The voice is intentionally ahead until the two meet.
+        const target = this.anchor.recovering
+          ? this.anchor.media + (ctxTime - this.anchor.ctx) * this.anchor.rate : expected;
+        const drift = video.currentTime - target;
         if (DEBUG) {
           this.stats.drift.push(Math.round(drift * 1000));
           if (this.stats.drift.length > 80) this.stats.drift.shift();
@@ -960,12 +1246,21 @@ export class Session {
           (!large || this.recentDrift.slice(-2).every(d => Math.abs(d - offset) <= DRIFT_LIMIT));
         const adjusting = this.anchor.correction && ctxTime < this.anchor.ctx;
         const needsSync = steady || (large && !(small && adjusting));
-        if (needsSync) {
+        const age = ctxTime - this.anchor.transitionStart;
+        const behind = -drift / this.anchor.rate;
+        const recover = this.anchor.transitionStart !== undefined && age <= TRANSITION_SECONDS &&
+          behind > 0 && behind <= RECOVERY_SECONDS * MAX_SLOWDOWN;
+        if (needsSync && !(recover && age < SETTLE_SECONDS)) {
           this.driftStrikes = 0;
           if (steady || (small && canAdjust)) this.steadyAt = now;
           this.trace({ e: "drift", ms: Math.round(drift * 1000), steady });
           if (small && canAdjust) {
             this.correctDrift(ctxTime, expected, offset);
+          } else if (recover && this.sources.size) {
+            this.correctTransition(ctxTime, expected);
+          } else if (IN_SAFARI && steady && this.anchor.rate === 1 && Math.abs(drift) <= DRIFT_LIMIT &&
+                     ![...this.sources.values()].some(source => source.fill)) {
+            this.correctDrift(ctxTime, expected, drift);
           } else {
             this.resync();
           }
@@ -984,6 +1279,9 @@ export class Session {
     if (!this.settings.consented) return "setup";
     if (!this.on) return "off";
     if (this.failure) return "failed";
+    // The replacement is silenced until metadata confirms its identity.
+    // Show the saved choice throughout that check, including a manual Off.
+    if (this.hiddenChoice?.stage === "loading") return this.hiddenChoice.on ? "on" : "off";
     const ctx = this.graph?.ctx;
     const { ended, volume } = this.video;
     const muted = isMuted(this.video);
@@ -1004,7 +1302,7 @@ export class Session {
   snapshot() {
     return {
       status: this.status,
-      on: this.on,
+      on: this.hiddenChoice?.stage === "loading" ? this.hiddenChoice.on : this.on,
       failure: this.failure,
       streamId: this.streamId,
       attached: this.attached,

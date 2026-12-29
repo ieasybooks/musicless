@@ -13,6 +13,7 @@
 //
 // Import only the WSOLA implementation; the package index also pulls in a rate
 // transposer that Musicless does not use.
+import { OVERLAP_SAMPLES } from "./grid.js";
 import Stretch from "./third_party/soundtouch/Stretch.js";
 
 // WSOLA time-stretch tuning for speech/vocals. sequence/seek/overlap in ms.
@@ -37,13 +38,14 @@ const WSOLA_QUICK_SEEK = true;
 
 export const SLICE_FRAMES = 16384; // output frames per slice, ~0.37 s at 44.1 kHz
 export const SHARED_FRAMES = 256; // ~6 ms each slice shares with the next
+const RECOVERY_BLOCK = 512; // return to the requested tempo within a short block
 const BLOCK = 4096; // input frames fed to WSOLA at a time
 const SILENCE = new Float32Array(BLOCK * 2);
 
 export class StretchedPlayback {
   // Play `buffer` (stereo) from `offset` seconds into it at `rate`, pitch
   // preserved, from context time `when` on, into `destination`.
-  constructor(buffer, offset, rate, when, destination) {
+  constructor(buffer, offset, rate, when, destination, recovery = null) {
     this.ctx = destination.context;
     this.destination = destination;
     this.rate = rate;
@@ -53,7 +55,12 @@ export class StretchedPlayback {
     this.frames = buffer.length - this.from;
     this.fed = 0; // input frames handed to WSOLA
     this.flushed = 0; // blocks of silence after the input, to empty WSOLA's last window
-    this.target = Math.max(1, Math.ceil(this.frames / rate)); // output frames in all
+    // A temporary slowdown can end inside this chunk or in a later one.
+    // Count both parts on the output clock and keep a single WSOLA stream.
+    const tempo = recovery?.tempo ?? rate;
+    this.slowFrames = recovery ? (recovery.until - when) * this.sampleRate : 0;
+    const slow = Math.min(this.slowFrames, this.frames / tempo);
+    this.target = Math.max(1, Math.ceil(slow + (this.frames - slow * tempo) / rate));
     this.made = 0; // output frames scheduled
     this.next = when; // context time the next slice's new frames start at
     this.tail = null; // the previous slice's last frames, which the next one replays
@@ -65,8 +72,16 @@ export class StretchedPlayback {
     this.block = new Float32Array(BLOCK * 2);
     this.wsola = new Stretch({ createBuffers: true });
     this.wsola.setParameters(this.sampleRate, WSOLA_SEQUENCE_MS, WSOLA_SEEK_MS, WSOLA_OVERLAP_MS);
-    this.wsola.tempo = rate; // tempo > 1 shortens (faster); pitch is preserved
+    this.wsola.tempo = tempo; // tempo > 1 shortens (faster); pitch is preserved
     this.wsola.quickSeek = WSOLA_QUICK_SEEK;
+    if (recovery && rate === 1) {
+      // The first overlap consumes 20 ms before WSOLA's first search.
+      // Start it early, centering the search on the unmodified voice.
+      const lead = this.wsola.overlapLength + Math.floor(this.wsola.seekLength / 2);
+      if (this.from < lead) this.wsola.inputBuffer.putSamples(SILENCE, 0, lead - this.from);
+      this.fed = -Math.min(this.from, lead);
+      this.direct = Math.max(0, Math.min(Math.round(slow), this.target - OVERLAP_SAMPLES));
+    }
   }
 
   // Make and schedule slices until playback is covered up to context time `until`.
@@ -93,14 +108,19 @@ export class StretchedPlayback {
   pull(count) {
     const out = new Float32Array(count * 2);
     let got = 0;
-    while (got < count) {
+    const stretch = Math.min(count, (this.direct ?? Infinity) - this.made);
+    while (got < stretch) {
       const ready = this.wsola.outputBuffer.frameCount;
       if (ready > 0) {
-        const n = Math.min(ready, count - got);
+        const n = Math.min(ready, stretch - got);
         this.wsola.outputBuffer.receiveSamples(out.subarray(got * 2), n);
         got += n;
       } else if (this.fed < this.frames) {
-        const n = Math.min(BLOCK, this.frames - this.fed);
+        if (this.slowFrames && this.made + got >= this.slowFrames) {
+          this.wsola.tempo = this.rate;
+          this.slowFrames = 0;
+        }
+        const n = Math.min(this.slowFrames ? RECOVERY_BLOCK : BLOCK, this.frames - this.fed);
         this.wsola.inputBuffer.putSamples(this.read(this.from + this.fed, n), 0, n);
         this.fed += n;
         this.wsola.process();
@@ -113,7 +133,31 @@ export class StretchedPlayback {
         break;
       }
     }
-    return out.subarray(0, got * 2);
+    if (this.direct === undefined) return out.subarray(0, got * 2);
+
+    // At 1× the chunks have complementary fades. WSOLA searches each
+    // chunk independently, so use the original samples at both edges
+    // and from the end of the correction onward.
+    const fade = this.wsola.overlapLength;
+    const extra = this.target - this.frames;
+    this.blend(out, 0, OVERLAP_SAMPLES + fade, 0, i => (OVERLAP_SAMPLES + fade - i) / fade);
+    this.blend(out, this.direct - fade, this.target, extra, i => 1 + (i - this.direct) / fade);
+    return out;
+  }
+
+  blend(out, first, last, delay, gain) {
+    // The playhead may be only a few samples from the end of a chunk.
+    const end = Math.min(this.made + out.length / 2, last, this.frames + delay);
+    for (let at = Math.max(this.made, first, delay); at < end; at += BLOCK) {
+      const count = Math.min(BLOCK, end - at);
+      const raw = this.read(this.from + at - delay, count);
+      for (let i = 0; i < count; i++) {
+        const t = Math.min(1, gain(at + i));
+        const j = (at - this.made + i) * 2;
+        out[j] = out[j] * (1 - t) + raw[i * 2] * t;
+        out[j + 1] = out[j + 1] * (1 - t) + raw[i * 2 + 1] * t;
+      }
+    }
   }
 
   // `count` frames of the chunk from `at`, interleaved as SoundTouch reads

@@ -109,7 +109,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       env.speedChecks = (env.speedChecks ?? 0) + 1;
       return slowScripts;
     },
-    resumeAudio() {},
+    resumeAudio() { env.audioRequests = (env.audioRequests ?? 0) + 1; },
     routeElement: (v) => {
       env.routed = (env.routed ?? 0) + 1;
       graph.video = v;
@@ -134,6 +134,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
     URL,
     t: (key) => key, // i18n.js: failure messages by key
     StretchedPlayback,
+    window: new EventTarget(),
     document,
   };
   const page = new EventTarget();
@@ -166,6 +167,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
   const session = new Session(video, { capture, engine, settings: preferences });
   return {
     session, video, capture, engine, ctx, graph, env, started, reloads,
+    polling() { return [...intervals].some((fn) => fn !== session.timer); },
     advance(ms) { now += ms; },
     poll() { for (const fn of [...intervals]) if (fn !== session.timer) fn(); },
   };
@@ -1216,6 +1218,709 @@ for (const autoStart of [true, false]) {
   });
 }
 
+// Safari can empty a background tab and give the same video a new blob URL.
+function backgroundWatch(autoStart, { safari = true, ad = false, path = "/watch", disposeOnHide = false, playing = false, override = true } = {}) {
+  const doc = { hidden: false };
+  const player = { classList: { contains: name => ad && name === "ad-showing" } };
+  const w = sessionSandbox({
+    safari, document: doc, settings: { autoStart }, streams: { "blob:a": 1, "blob:b": 2, "blob:c": 3 },
+    video: { paused: true, closest: selector => selector === "#movie_player" ? player : null },
+  });
+  const { session, video, env } = w;
+  const navigate = id => Object.assign(env.location, { pathname: path, href: `https://m.youtube.com${path}?v=${id}` });
+  navigate("nr5Pj6GQL2o");
+  if (override) session.toggle();
+  if (playing) {
+    if (!override) w.engine.deliver({ ...chunk(0), streamId: session.workerId });
+    video.paused = false;
+    video.dispatchEvent(new Event("play"));
+  }
+  doc.hidden = true;
+  env.window.dispatchEvent(new Event("visibilitychange"));
+  if (disposeOnHide) {
+    // On iPhone, YouTube drops src before visibilitychange reaches document's
+    // bubble listeners. currentSrc still has the old blob even at emptied.
+    video.src = "";
+    video.duration = NaN;
+    video.readyState = 0;
+    video.paused = true;
+    w.advance(7);
+  }
+  doc.dispatchEvent(new Event("visibilitychange"));
+  return {
+    ...w, navigate,
+    show() { doc.hidden = false; doc.dispatchEvent(new Event("visibilitychange")); },
+    empty() {
+      video.src = video.currentSrc = "";
+      video.duration = NaN;
+      video.dispatchEvent(new Event("emptied"));
+    },
+    load(src = "blob:b") {
+      video.src = video.currentSrc = src;
+      video.dispatchEvent(new Event("loadstart"));
+    },
+    metadata(duration = 200, showingAd = false) {
+      ad = showingAd;
+      video.duration = duration;
+      video.dispatchEvent(new Event("loadedmetadata"));
+    },
+  };
+}
+
+test("default On drops the discarded play request before Safari can restore it", async () => {
+  const w = backgroundWatch(true, { override: false, playing: true, disposeOnHide: true });
+  const { session, video, graph, capture, engine, advance } = w;
+  const plays = [];
+  video.addEventListener("play", () => plays.push(video.currentSrc));
+  video.dispatchEvent(new Event("emptied"));
+  capture.urls.delete("blob:a");
+  session.onCaptureClosed(1);
+  session.checkSource(); // currentSrc still names the discarded source
+  await flush();
+  advance(20000);
+  session.tick();
+  assert.equal(session.failure, null, "no hidden reload error");
+  assert.deepEqual(plays, [], "visibility did not play the old source");
+  assert.equal(session.intent.held, false);
+  w.show();
+  video.dispatchEvent(new Event("emptied"));
+  w.load();
+  w.metadata();
+  video.readyState = 4;
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  graph.ctx.state = "suspended";
+  advance(8000);
+  session.tick();
+  graph.ctx.state = "running"; // revealing the controls can wake Web Audio
+  for (let i = 0; i < 3; i++) {
+    advance(250);
+    graph.ctx.currentTime += 0.25;
+    session.tick();
+    await flush();
+  }
+  assert.deepEqual(plays, []);
+  assert.equal(video.paused, true);
+  assert.equal(session.intent.wantsPlay, false);
+  assert.equal(session.status, "on");
+  assert.equal(video.muted, true);
+  await video.play();
+  await flush();
+  graph.ctx.currentTime += 0.05;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false, "one explicit Play releases the warm-up hold");
+});
+
+test("default On still restores background playback when Safari keeps the source", async () => {
+  const w = backgroundWatch(true, { override: false, playing: true });
+  w.video.paused = true;
+  w.show();
+  await flush();
+  assert.equal(w.video.paused, false);
+  assert.equal(w.video.muted, true);
+  assert.equal(w.session.intent.wantsPlay, true);
+});
+
+for (const autoStart of [true, false]) {
+  for (const tab of [false, true]) {
+    test(`iPhone loses src during hide, default ${autoStart}, return from ${tab ? "another tab" : "Home"}`, async () => {
+      const w = backgroundWatch(autoStart, { disposeOnHide: true, playing: true });
+      const { session, video, graph, capture, engine, advance } = w;
+      const plays = [];
+      video.addEventListener("play", () => plays.push(video.muted));
+      assert.equal(video.paused, true, "visibility must not play the discarded source");
+      video.dispatchEvent(new Event("emptied"));
+      capture.urls.delete("blob:a");
+      session.onCaptureClosed(1);
+      session.checkSource(); // a capture notification can still see the stale URL
+      advance(tab ? 180000 : 60000);
+      session.tick();
+      assert.equal(session.failure, null, "no reload dialog for a discarded source");
+      assert.equal(session.attached, false);
+      w.show();
+      // Capture can announce the replacement before currentSrc catches up.
+      video.src = "blob:b";
+      session.checkSource();
+      if (tab) video.dispatchEvent(new Event("emptied"));
+      w.load();
+      await flush();
+      assert.deepEqual(plays, [], "no old play request should survive the reset");
+      assert.equal(video.muted, true, "silent until metadata identifies the video");
+      if (tab) {
+        // The player can try to start between loadstart and loadedmetadata.
+        await video.play();
+        await flush();
+        assert.equal(video.paused, true);
+        assert.equal(video.muted, true);
+      }
+      w.metadata();
+      video.readyState = 4;
+      session.tick();
+      await flush();
+      assert.equal(session.on, !autoStart);
+      assert.equal(graph.original.gain.value, autoStart ? 1 : 0);
+      assert.equal(video.paused, true);
+      assert.equal(session.intent.held, false);
+      assert.equal(session.intent.wantsPlay, false);
+      assert.equal(session.failure, null);
+      if (session.on) engine.deliver({ ...chunk(0), streamId: session.workerId });
+      await video.play();
+      await flush();
+      graph.ctx.currentTime += 0.05;
+      session.tick();
+      await flush();
+      assert.equal(video.paused, false, "Play works after recovery");
+      assert.equal(video.muted, !autoStart);
+    });
+  }
+
+  test(`Safari restores the same watch video's choice against default ${autoStart} on return`, () => {
+    const w = backgroundWatch(autoStart);
+    w.empty();
+    w.show();
+    w.load();
+    assert.equal(w.graph.original.gain.value, 0, "no original sound while the new source is unknown");
+    w.metadata();
+    assert.equal(w.session.on, !autoStart);
+    assert.equal(w.graph.original.gain.value, autoStart ? 1 : 0);
+    assert.equal(w.video.paused, true);
+    w.load("blob:c");
+    w.metadata();
+    assert.equal(w.session.on, autoStart, "the override was consumed");
+  });
+}
+
+for (const [scenario, options] of [
+  ["a video that finished in the background", { ended: true }],
+  ["a different video", { navigate: true }],
+  ["navigation during loading", { lateNavigation: true }],
+  ["a second source", { interrupted: true }],
+  ["an ad", { showingAd: true }],
+  ["a choice made during an ad", { ad: true }],
+  ["an embed", { path: "/embed/test" }],
+  ["a shorter replacement", { duration: 15 }],
+  ["a live replacement", { duration: Infinity }],
+  ["a source switch without disposal", { intact: true }],
+  ["other browsers", { safari: false }],
+]) {
+  test(`a source replacement keeps the default for ${scenario}`, () => {
+    const w = backgroundWatch(true, options);
+    if (options.ended) w.video.dispatchEvent(new Event("ended"));
+    if (!options.intact) w.empty();
+    if (options.navigate) w.navigate("ZK3O402wf1c");
+    w.load();
+    if (options.interrupted) w.load("blob:c");
+    if (options.lateNavigation) w.navigate("ZK3O402wf1c");
+    w.metadata(options.duration, options.showingAd);
+    w.show();
+    assert.equal(w.session.on, true);
+    assert.equal(w.graph.original.gain.value, 0);
+  });
+}
+
+test("Safari keeps the restored Off indicator while identifying a muted replacement", async () => {
+  for (const duration of [200, 42]) {
+    const w = backgroundWatch(true, { disposeOnHide: true, playing: true });
+    const { session, video, graph } = w;
+    w.empty();
+    w.show();
+    const states = [];
+    session.onChange = s => states.push(s.status);
+    w.load();
+    for (const ms of [103, 172]) {
+      w.advance(ms);
+      session.tick();
+      assert.equal(session.status, "off");
+      assert.equal(video.paused, true);
+      assert.equal(graph.original.gain.value, 0, "silence until identity is known");
+    }
+    assert.ok(states.length && states.every(status => status === "off"));
+    w.metadata(duration);
+    await flush();
+    assert.equal(session.status, duration === 200 ? "off" : "on");
+    assert.equal(session.on, duration !== 200);
+    assert.equal(graph.original.gain.value, duration === 200 ? 1 : 0);
+    assert.equal(video.paused, true);
+  }
+});
+
+test("a tap during Safari metadata verification changes the displayed choice without starting playback", async () => {
+  for (const autoStart of [true, false]) {
+    const w = backgroundWatch(autoStart, { disposeOnHide: true });
+    const { session, video, graph } = w;
+    w.empty();
+    w.show();
+    w.load();
+    session.toggle();
+    assert.equal(session.status, autoStart ? "on" : "off");
+    assert.equal(graph.original.gain.value, 0);
+    await video.play();
+    await flush();
+    assert.equal(video.paused, true, "a queued request cannot play the unknown replacement");
+    w.metadata();
+    assert.equal(session.on, autoStart);
+    assert.equal(graph.original.gain.value, autoStart ? 0 : 1);
+    assert.equal(video.paused, true);
+    assert.equal(session.intent.wantsPlay, false);
+  }
+});
+
+test("Safari resumes Web Audio on a restored Play request before the native event, never for a canceled start", async () => {
+  const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  const { video, session, env } = w;
+  await flush();
+  w.empty();
+  w.show();
+  w.load();
+  const count = env.audioRequests ?? 0;
+  await video.play();
+  await flush();
+  assert.equal(env.audioRequests ?? 0, count, "metadata still pending");
+  w.metadata();
+  video.paused = false;
+  video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: true } }));
+  assert.equal(env.audioRequests, count + 1);
+  assert.equal(session.intent.wantsPlay, true);
+});
+
+// The player's initial seek on a restored blob can still be pending when
+// Play is tapped, even though the target has been buffered for 13 seconds.
+function pendingHomeSeek(target = 45.970, delay = 6) {
+  const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  const { video, session, graph, advance, engine } = w;
+  video.dispatchEvent(new Event("emptied"));
+  advance(60825);
+  w.show();
+  w.load();
+  video.readyState = 1;
+  w.metadata();
+  const writes = [];
+  let position = target;
+  Object.defineProperty(video, "currentTime", {
+    configurable: true,
+    get: () => position,
+    set(value) {
+      writes.push(value);
+      position = value;
+      video.seeking = true;
+      queueMicrotask(() => video.dispatchEvent(new Event("seeking")));
+    },
+  });
+  video.buffered = { length: 1, start: () => 44.667, end: () => 69.667 };
+  video.seekable = { length: 1, start: () => 0, end: () => video.duration };
+  advance(delay);
+  video.seeking = true;
+  video.dispatchEvent(new Event("seeking"));
+  for (const k of [3, 4]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  const tick = (ms) => {
+    advance(ms);
+    graph.ctx.currentTime += ms / 1000;
+    session.tick();
+  };
+  const play = async () => {
+    await video.play();
+    await flush();
+    tick(40);
+    await flush();
+  };
+  const finish = () => {
+    video.seeking = false;
+    video.readyState = 4;
+    video.dispatchEvent(new Event("seeked"));
+  };
+  return { ...w, writes, tick, play, finish, move(ms) { position += ms / 1000; } };
+}
+
+test("Safari retries a stuck Home seek once at the exact position after Play, then preserves first speech", async () => {
+  const { video, session, graph, started, writes, tick, play, finish, move, poll } = pendingHomeSeek();
+  tick(13570);
+  assert.equal(video.paused, true);
+  assert.deepEqual(writes, []);
+  await play();
+  tick(1250);
+  assert.equal(video.paused, false);
+  assert.deepEqual(writes, []);
+  tick(250);
+  await flush();
+  assert.deepEqual(writes, [45.970]);
+  assert.equal(video.muted, true);
+  assert.equal(session.intent.held, false);
+  assert.equal(started.length, 0);
+  finish();
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(started.length, 0);
+  move(25);
+  graph.ctx.currentTime += 0.025;
+  poll();
+  assert.equal(started.length, 2);
+  assert.ok(Math.abs(grid.chunkStart(3) + started[0].offset - 45.985) < 0.001);
+  tick(6000);
+  assert.equal(session.failure, null);
+  assert.deepEqual(writes, [45.970]);
+});
+
+test("Safari offers reload without looping or exposing the original when a Home seek never finishes", async () => {
+  const { video, session, graph, writes, reloads, tick, play, started } = pendingHomeSeek(45.903);
+  tick(13221);
+  await play();
+  tick(1500);
+  await flush();
+  tick(2750);
+  assert.equal(session.failure, null);
+  tick(250);
+  await flush();
+  tick(26000);
+  assert.deepEqual(writes, [45.903]);
+  assert.equal(session.failure?.action, "reload");
+  assert.equal(video.paused, true);
+  assert.equal(video.muted, true);
+  assert.equal(graph.original.gain.value, 0);
+  assert.equal(started.length, 0);
+  assert.deepEqual(reloads, []);
+});
+
+test("Safari leaves a completed Home seek and later ordinary seeks alone", async () => {
+  for (const complete of [true, false]) {
+    const w = pendingHomeSeek(46.205, complete ? 8 : 5000);
+    if (complete) {
+      w.tick(78);
+      w.finish();
+      w.video.seeking = true;
+      w.video.dispatchEvent(new Event("seeking"));
+    }
+    await w.play();
+    w.tick(2000);
+    w.tick(5000);
+    assert.deepEqual(w.writes, []);
+    assert.equal(w.session.failure, null);
+  }
+});
+
+test("Safari abandons a pending Home retry when playback, source or target changes", async () => {
+  for (const change of [
+    w => w.video.pause(),
+    w => { w.env.document.hidden = true; w.env.window.dispatchEvent(new Event("visibilitychange")); },
+    w => { w.video.volume = 0; },
+    w => { w.video.ended = true; },
+    w => { w.video.closest = () => null; },
+    w => w.navigate("other"),
+    w => w.move(100),
+    w => { w.video.src = "blob:c"; },
+    w => w.load("blob:c"),
+    w => w.session.turnOff(),
+    w => w.session.dispose(),
+  ]) {
+    const w = pendingHomeSeek();
+    await w.play();
+    w.tick(1000);
+    change(w);
+    await flush();
+    w.tick(2500);
+    w.tick(5000);
+    assert.deepEqual(w.writes, [], String(change));
+    assert.equal(w.session.failure, null, String(change));
+  }
+});
+
+test("Safari leaves network buffering alone and counts only continuous time with a seekable buffer", async () => {
+  const w = pendingHomeSeek();
+  await w.play();
+  w.tick(1250);
+  for (const key of ["buffered", "seekable"]) {
+    w.video[key].length = 0;
+    w.tick(5000);
+    w.video[key].length = 1;
+    w.tick(250);
+    w.tick(1250);
+    assert.deepEqual(w.writes, []);
+    assert.equal(w.session.failure, null);
+  }
+  w.tick(250);
+  assert.deepEqual(w.writes, [45.970]);
+  w.video.pause();
+  await flush();
+  w.tick(5000);
+  assert.equal(w.session.failure, null);
+});
+
+test("Safari only retries once playback is ready, even after a delayed clock and a rejected seek", async () => {
+  const { video, graph, tick, play, session, reloads } = pendingHomeSeek();
+  let attempts = 0;
+  Object.defineProperty(video, "currentTime", {
+    get: () => 45.970,
+    set() { attempts++; throw new Error("seek rejected"); },
+  });
+  graph.ctx.state = "suspended";
+  await play();
+  tick(6000);
+  assert.equal(attempts, 0);
+  assert.equal(session.failure, null);
+  graph.ctx.state = "running";
+  tick(1);
+  tick(40);
+  await flush();
+  tick(1500);
+  assert.equal(attempts, 1);
+  assert.equal(session.failure?.action, "reload");
+  assert.equal(video.paused, true);
+  assert.deepEqual(reloads, []);
+});
+
+// Recreate the iPhone timing with ready chunks and an AudioContext that
+// reports "running" even when its clock does not advance.
+function restoredWatch() {
+  const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  w.video.dispatchEvent(new Event("emptied"));
+  w.advance(180000);
+  w.show();
+  w.load();
+  w.video.currentTime = 46.433;
+  w.metadata();
+  w.video.readyState = 4;
+  for (const k of [3, 4]) w.engine.deliver({ ...chunk(k), streamId: w.session.workerId });
+  w.advance(8000);
+  w.session.tick();
+  return w;
+}
+
+test("Safari lets go of the audio device when hiding discards the source, before any sleep timer", () => {
+  const { env, video } = backgroundWatch(false, { disposeOnHide: true });
+  assert.equal(video.paused, true);
+  assert.equal(env.releases, 1);
+});
+
+test("Safari waits at the recovered position for a moving audio clock, even after a restart resolves", async () => {
+  const { session, video, graph, started, env, advance } = restoredWatch();
+  await video.play();
+  await flush();
+  assert.equal(video.paused, true, "a prepared chunk alone is not enough");
+  assert.equal(video.muted, true);
+  assert.equal(session.intent.held, true);
+  assert.equal(session.status, "buffering");
+  assert.equal(started.length, 0);
+  advance(250);
+  session.tick();
+  await flush();
+  assert.deepEqual(env.restarts, [false]);
+  assert.equal(video.paused, true, "resume() may resolve before the clock moves");
+  graph.ctx.currentTime += 0.05;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false, "one Play request is enough");
+  assert.equal(session.intent.held, false);
+  assert.equal(video.muted, true);
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(started.length, 0, "playing alone does not advance the picture");
+  video.currentTime += 0.025;
+  graph.ctx.currentTime += 0.025;
+  session.tick();
+  assert.ok(Math.abs(grid.chunkStart(3) + started[0].offset - 46.448) < 0.001, "first 15 ms spent confirming progress");
+});
+
+async function waitingForPicture() {
+  const w = restoredWatch();
+  await w.video.play();
+  await flush();
+  w.graph.ctx.currentTime = 0.05;
+  w.session.tick();
+  await flush();
+  w.video.dispatchEvent(new Event("playing"));
+  return w;
+}
+
+for (const lag of [43, 54, 74]) {
+  test(`Safari does not repeat speech when playing precedes progress by ${lag} ms`, async () => {
+    const { session, video, graph, started, advance, poll, polling } = await waitingForPicture();
+    const at = video.currentTime;
+    const move = (ms, media) => {
+      advance(ms);
+      graph.ctx.currentTime += ms / 1000;
+      video.currentTime += media / 1000;
+      poll();
+    };
+    move(21, 21); // short false start before the picture settles
+    move(lag, 0.3);
+    move(4, 4);
+    assert.ok(started.length, "the voice starts without waiting for the 250 ms tick");
+    for (let i = 0; i < 10; i++) {
+      move(250, 250);
+      session.tick();
+    }
+    const position = ({ source, offset, when }) => {
+      const k = source.buffer === session.chunks.get(3).buffer ? 3 : 4;
+      return grid.chunkStart(k) + offset - when;
+    };
+    const replay = (position(started[0]) - position(started.at(-1))) * 1000;
+    assert.ok(Math.abs(replay) < 1, `voice jumped back ${replay.toFixed(1)} ms`);
+    assert.ok(started[0].when >= 0.05 + lag / 1000, "speech did not run ahead of the picture");
+    assert.ok(grid.chunkStart(3) + started[0].offset - at < 0.02, "first speech preserved");
+    assert.equal(polling(), false);
+    assert.equal(video.paused, false);
+  });
+}
+
+test("Safari stops polling a stalled return and starts once when progress arrives", async () => {
+  const { video, graph, started, advance, poll, polling } = await waitingForPicture();
+  assert.equal(polling(), true);
+  advance(500);
+  graph.ctx.currentTime += 0.5;
+  poll();
+  assert.equal(polling(), false);
+  assert.equal(started.length, 0);
+  video.currentTime += 0.03;
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(started.length, 2, "the current and next chunk");
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(started.length, 2, "a queued event must not start them again");
+});
+
+test("Safari abandons the picture check on pause, seek, turn off, source change or disposal", async () => {
+  for (const stop of [
+    ({ video }) => video.pause(),
+    ({ video }) => { video.seeking = true; video.dispatchEvent(new Event("seeking")); },
+    ({ session }) => session.turnOff(),
+    w => w.load("blob:c"),
+    ({ session }) => session.dispose(),
+  ]) {
+    const w = await waitingForPicture();
+    assert.equal(w.polling(), true);
+    stop(w);
+    await flush();
+    assert.equal(w.polling(), false);
+    w.video.currentTime += 0.1;
+    w.poll();
+    assert.equal(w.started.length, 0);
+  }
+});
+
+test("Safari checks the restored picture at the selected speed and still corrects genuine drift", async () => {
+  const { video, session, graph, started, advance, poll } = await waitingForPicture();
+  video.preservesPitch = false;
+  video.playbackRate = 2;
+  video.dispatchEvent(new Event("ratechange"));
+  video.currentTime += 0.025;
+  poll();
+  assert.equal(started.length, 0);
+  video.currentTime += 0.025;
+  poll();
+  assert.equal(started[0].source.playbackRate.value, 2);
+  const anchor = session.anchor;
+  for (let i = 0; i < 2; i++) {
+    advance(250);
+    graph.ctx.currentTime += 0.25;
+    video.currentTime += 0.42;
+    session.tick();
+  }
+  assert.notEqual(session.anchor, anchor);
+  assert.equal(session.anchor.media, video.currentTime);
+});
+
+test("Safari keeps a user pause during the clock check and does not restart on a later healthy Play", async () => {
+  const { video, graph, env, session, advance } = restoredWatch();
+  await video.play();
+  await flush();
+  video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+  advance(5000);
+  session.tick();
+  graph.ctx.currentTime += 0.1;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, true);
+  assert.equal(session.intent.held, false);
+  assert.equal(env.restarts, undefined);
+  await video.play();
+  await flush();
+  graph.ctx.currentTime += 0.05;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false);
+  assert.equal(env.restarts, undefined);
+});
+
+test("Safari needs fresh clock movement after Play even if the context moved while paused", async () => {
+  const { video, graph, session, env, advance } = restoredWatch();
+  graph.ctx.currentTime += 1;
+  await video.play();
+  await flush();
+  assert.equal(video.paused, true);
+  advance(40);
+  graph.ctx.currentTime += 0.04;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false);
+  assert.equal(env.restarts, undefined);
+  video.pause();
+  await flush();
+  await video.play();
+  await flush();
+  assert.equal(video.paused, false, "ordinary pause and play does not repeat this check");
+});
+
+test("Safari never lets a restored video run silently through failed audio restarts", async () => {
+  const { video, session, env, started, advance } = restoredWatch();
+  await video.play();
+  await flush();
+  for (let i = 0; i < 10 && !session.failure; i++) {
+    advance(250);
+    session.tick();
+    await flush();
+    assert.equal(video.paused, true);
+    assert.equal(video.muted, true);
+  }
+  assert.deepEqual(env.restarts, [false, true]);
+  assert.equal(session.failure?.reason, "audio");
+  assert.equal(started.length, 0);
+});
+
+test("a capture update before Safari delivers emptied cannot release an old hold into play", async () => {
+  const { video, session, advance } = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  const plays = [];
+  video.addEventListener("play", () => plays.push(video.muted));
+  video.currentSrc = "";
+  session.checkSource();
+  advance(60000);
+  session.tick();
+  await flush();
+  assert.deepEqual(plays, []);
+  assert.equal(video.paused, true);
+  assert.equal(session.intent.held, false);
+  assert.equal(session.failure, null);
+});
+
+test("returning to an intact video does not save the override for a later reload", () => {
+  const w = backgroundWatch(true);
+  w.show();
+  w.video.paused = false;
+  w.video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(w.session.on, false);
+  w.empty();
+  w.load();
+  w.metadata();
+  assert.equal(w.session.on, true);
+});
+
+test("Safari keeps a manual On choice during recovery but uses default Off for another video", () => {
+  const w = backgroundWatch(false);
+  w.empty();
+  w.load();
+  assert.equal(w.graph.original.gain.value, 0);
+  w.navigate("ZK3O402wf1c");
+  w.metadata();
+  assert.equal(w.session.on, false);
+  assert.equal(w.graph.original.gain.value, 1);
+});
+
+test("a new choice takes priority during recovery", () => {
+  const w = backgroundWatch(false);
+  w.empty();
+  w.load();
+  w.session.turnOff();
+  w.metadata();
+  w.show();
+  assert.equal(w.session.on, false);
+  assert.equal(w.graph.original.gain.value, 1);
+});
+
 test("in Safari, logical user mute drives output gain and hidden paused tabs release the engine and the sound quickly", async () => {
   const doc = { hidden: true };
   const { session, video, graph, engine, env, advance } = sessionSandbox({
@@ -1335,6 +2040,308 @@ test("in Safari, a frozen AudioContext clock restarts at 1x and 0.5x without fal
     }
     assert.deepEqual(env.restarts, [false, true], `capped the restarts at ${rate}x`);
     assert.equal(session.failure?.reason, "audio", `failed closed after persistent frozen clock at ${rate}x`);
+  }
+});
+
+// A short Safari chunk can be scheduled for the next window while we are
+// still hearing the previous one. Both should stay on the audio clock.
+function safariChunks(time = 46.18) {
+  const w = sessionSandbox({ safari: true, video: { paused: true, currentTime: time } });
+  const deliver = (k, short = false) => w.engine.deliver({
+    ...chunk(k), streamId: w.session.workerId, short, cut: short ? grid.chunkStart(k) + 10 : Infinity,
+  });
+  const k = grid.chunkIndex(time);
+  deliver(k);
+  deliver(k + 1, true);
+  w.video.paused = false;
+  w.video.dispatchEvent(new Event("play"));
+  return { ...w, k, deliver };
+}
+
+for (const current of [false, true]) {
+  test(`finishing the ${current ? "active" : "next"} Safari chunk does not move the voice`, () => {
+    const { session, graph, video, started, k, deliver } = safariChunks();
+    const anchor = session.anchor;
+    const playing = session.sources.get(k);
+    const partial = session.sources.get(k + 1);
+    graph.ctx.currentTime = current ? 2 : 0.5;
+    video.currentTime += graph.ctx.currentTime + 0.011;
+    deliver(k + 1);
+    assert.equal(session.sources.get(k), playing, "unrelated audio stays scheduled");
+    assert.equal(session.anchor, anchor);
+    const full = started.at(-1);
+    assert.notEqual(full.source, partial);
+    assert.ok(Math.abs(grid.chunkStart(k + 1) + full.offset - full.when - anchor.media) < 1e-6);
+    assert.ok(partial.stopped <= full.when);
+    if (current) assert.equal(partial.stopped, full.when);
+    partial.onended();
+    assert.equal(session.sources.get(k + 1), full.source);
+  });
+}
+
+for (const error of [-0.03325, -0.0167, 0.021]) {
+  test(`Safari corrects ${error * 1000} ms of persistent drift without jumping`, () => {
+    const { session, graph, video, advance, k, deliver, started } = safariChunks(42);
+    const first = session.sources.get(k);
+    const next = session.sources.get(k + 1);
+    const tick = () => {
+      advance(250);
+      graph.ctx.currentTime += 0.25;
+      video.currentTime = 42 + graph.ctx.currentTime + error;
+      session.tick();
+    };
+    for (let i = 0; i < 8; i++) tick();
+    assert.equal(session.sources.get(k), first, "no restart in the middle of speech");
+    const [[speed, from], [normal, end]] = first.playbackRate.events;
+    assert.equal(normal, 1);
+    assert.ok(Math.abs(1 - speed) <= 0.005);
+    assert.ok(Math.abs((speed - 1) * (end - from) - error) < 1e-6);
+    assert.ok(next.stopped < end, "the next chunk is retimed");
+    tick();
+    deliver(k + 1);
+    const full = started.at(-1);
+    const boundary = grid.chunkStart(k + 1);
+    assert.ok(Math.abs(42 + from + (full.when - from) * speed - boundary) < 1e-6);
+    assert.equal(full.source.playbackRate.value, speed);
+    assert.deepEqual(full.source.playbackRate.events, [[1, end]]);
+    for (let i = 0; i < 44; i++) tick();
+    assert.ok(Math.abs(session.recentDrift.at(-1)) < 1e-6);
+    assert.equal(session.sources.get(k + 1), full.source);
+    assert.equal(video.playbackRate, 1);
+  });
+}
+
+test("Safari play and playing share one voice even if the picture moves between events", () => {
+  const { session, video, graph, started, k } = safariChunks(40.284);
+  const first = session.sources.get(k);
+  const count = started.length;
+  graph.ctx.currentTime += 0.006;
+  video.currentTime += 0.027;
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(session.sources.get(k), first);
+  assert.equal(started.length, count);
+  video.dispatchEvent(new Event("waiting"));
+  assert.equal(session.sources.size, 0);
+  video.dispatchEvent(new Event("playing"));
+  assert.ok(session.sources.get(k));
+  assert.notEqual(session.sources.get(k), first);
+});
+
+// Samples from the iPhone. The picture can stop a second time, several
+// hundred milliseconds after the new speed has taken effect.
+for (const [action, rate, samples] of [
+  ["seek", 1, [[34, 0], [106, 24.5], [255, 172.9], [507, 425], [757, 675]]],
+  ["speed up", 1.5, [[60, 17.5], [203, 230.5], [312, 393.2], [383, 393.2], [519, 574.7], [769, 949.7]]],
+  ["slow down", 1, [[33, 16.3], [141, 108.5], [214, 120.7], [250, 145.1], [505, 400.4], [755, 650.4]]],
+]) {
+  test(`Safari keeps the speech position across a temporary clock stop after ${action}`, () => {
+    const start = action === "seek" ? 60 : rate === 1 ? 57.196 : 50.4842;
+    const { session, graph, video, advance, k, deliver } = safariChunks(start);
+    if (action === "seek") {
+      video.seeking = true;
+      video.dispatchEvent(new Event("seeking"));
+      video.seeking = false;
+      video.dispatchEvent(new Event("seeked"));
+    } else {
+      video.playbackRate = rate;
+      video.dispatchEvent(new Event("ratechange"));
+    }
+    video.dispatchEvent(new Event("playing"));
+    const position = () => {
+      const { ctx, media, correction } = session.anchor;
+      const dt = graph.ctx.currentTime - ctx;
+      return media + dt * (dt < 0 && correction ? correction : session.anchor.rate);
+    };
+    function at(ms, progress) {
+      advance(ms - 1000 * graph.ctx.currentTime);
+      graph.ctx.currentTime = ms / 1000;
+      video.currentTime = start + progress / 1000;
+      const before = position();
+      session.tick();
+      assert.ok(Math.abs(position() - before) < 1e-6, "never replays the speech already heard");
+    }
+    for (const sample of samples) at(...sample);
+    const [end, media] = samples.at(-1);
+    assert.ok(session.anchor.correction < rate && session.anchor.correction >= 0.94 * rate);
+    assert.ok(session.sources.get(k).fill, "pitch-preserving recovery");
+    const beforeUpgrade = position();
+    deliver(k + 1);
+    assert.ok(Math.abs(position() - beforeUpgrade) < 1e-6, "an extended chunk keeps the clock");
+    for (let ms = 250; ms <= 6000; ms += 250) at(end + ms, media + ms * rate);
+    assert.ok(Math.abs(position() - video.currentTime) < 0.005);
+    assert.ok(graph.ctx.currentTime >= session.anchor.ctx);
+    assert.equal(video.playbackRate, rate);
+    assert.equal(session.failure, null);
+  });
+}
+
+for (const delay of [0.012, 0.027, 0.040]) {
+  test(`Safari keeps the voice playing while preparing a seek correction for ${delay * 1000} ms`, () => {
+    const { session, video, graph: { ctx }, advance, k } = safariChunks(60);
+    video.dispatchEvent(new Event("seeked"));
+    const old = session.sources.get(k);
+    const outgoing = [], incoming = [];
+    function observe(bus, fade) {
+      bus.gain.setValueAtTime = (value, when) => fade.push([value, when]);
+      bus.gain.linearRampToValueAtTime = (value, when) => fade.push([value, when]);
+      return bus;
+    }
+    observe(session.bus, outgoing);
+    const makeGain = ctx.createGain;
+    ctx.createGain = () => observe(makeGain(), incoming);
+    const makeBuffer = ctx.createBuffer;
+    let ready;
+    ctx.createBuffer = (...args) => {
+      if (!ready) {
+        ctx.currentTime += delay; // audio continues during the first stretch
+        ready = ctx.currentTime;
+      }
+      return makeBuffer(...args);
+    };
+    for (const [time, progress] of [[0.299, 0.222], [0.604, 0.526]]) {
+      advance((time - ctx.currentTime) * 1000);
+      ctx.currentTime = time;
+      video.currentTime = 60 + progress;
+      session.tick();
+    }
+    assert.ok(ready && session.sources.get(k).fill);
+    const [[, start], [, end]] = outgoing;
+    assert.ok(start >= ready, "do not turn down the old voice before the new one is ready");
+    assert.ok(end > start && end <= old.stopped);
+    assert.deepEqual(outgoing, [[1, start], [0, end]]);
+    assert.deepEqual(incoming, [[0, start], [1, end]]);
+    assert.equal(session.bus.gain.value, 0, "the new voice starts muted");
+    old.onended();
+    assert.ok(session.sources.get(k).fill, "the old voice cannot remove the new one");
+    assert.ok(Math.abs(session.anchor.media - 63.526) < 1e-6, "meet the original picture clock");
+  });
+}
+
+test("Safari silences the old voice if preparing a seek correction fails", () => {
+  const { session, video, graph: { ctx }, advance, k } = safariChunks(60);
+  video.dispatchEvent(new Event("seeked"));
+  const old = session.sources.get(k);
+  ctx.createBuffer = () => { throw new Error("no buffer"); };
+  for (const time of [0.25, 0.5]) {
+    advance(250);
+    ctx.currentTime = time;
+    video.currentTime = 60 + time - 0.08;
+    session.tick();
+  }
+  assert.equal(session.failure?.reason, "error");
+  assert.ok(old.stopped && old.stopped <= 0.532);
+  assert.equal(session.sources.size, 0);
+  assert.equal(session.anchor, null);
+});
+
+test("Safari keeps the normal recovery for a long stall or a later loss of sync", () => {
+  for (const [delay, loss] of [[0, 0.26], [2, 0.08]]) {
+    const { session, video, graph, advance } = safariChunks(42);
+    video.dispatchEvent(new Event("seeked"));
+    for (const now of [delay + 0.25, delay + 0.5]) {
+      advance(250);
+      graph.ctx.currentTime = now;
+      video.currentTime = 42 + now - loss;
+      session.tick();
+    }
+    assert.equal(session.anchor.media, video.currentTime);
+    assert.equal(session.anchor.correction, undefined);
+  }
+});
+
+test("a pause or another seek stops the Safari recovery immediately", async () => {
+  for (const action of ["pause", "seeking"]) {
+    const { session, video, graph, advance, k } = safariChunks(42);
+    video.dispatchEvent(new Event("seeked"));
+    for (const ms of [150, 300, 550]) {
+      advance(ms - graph.ctx.currentTime * 1000);
+      graph.ctx.currentTime = ms / 1000;
+      video.currentTime = 42 + ms / 1000 - (ms < 450 ? 0.06 : 0.10);
+      session.tick();
+      if (ms < 450) assert.equal(session.anchor.correction, undefined, "let the clock settle");
+    }
+    const voice = session.sources.get(k);
+    assert.ok(voice.fill);
+    assert.ok(Math.abs(session.anchor.correction - (1 - 0.10 / 3)) < 1e-6);
+    if (action === "pause") await video.pause();
+    else {
+      video.seeking = true;
+      video.dispatchEvent(new Event(action));
+    }
+    assert.ok(voice.stopped);
+    assert.equal(session.sources.size, 0);
+    assert.equal(session.anchor, null);
+  }
+});
+
+test("Safari still corrects a large sync error promptly and ignores an isolated spike", () => {
+  const { session, graph, video, advance, k } = safariChunks();
+  const first = session.sources.get(k);
+  const tick = (error) => {
+    advance(250);
+    graph.ctx.currentTime += 0.25;
+    video.currentTime = 46.18 + graph.ctx.currentTime + error;
+    session.tick();
+  };
+  tick(0.06);
+  tick(0);
+  tick(-0.06);
+  assert.equal(session.sources.get(k), first);
+  tick(-0.06);
+  assert.notEqual(session.sources.get(k), first);
+  assert.equal(session.anchor.media, video.currentTime);
+});
+
+test("a pause, seek or speed change during a Safari correction cancels it", async () => {
+  for (const action of ["pause", "seek", "speed"]) {
+    const { session, video, graph, advance, k } = safariChunks(42);
+    for (let i = 1; i <= 8; i++) {
+      advance(250);
+      graph.ctx.currentTime = i / 4;
+      video.currentTime = 42.025 + i / 4;
+      session.tick();
+    }
+    const previous = session.sources.get(k);
+    assert.equal(previous.playbackRate.events.length, 2);
+    if (action === "speed") {
+      video.preservesPitch = false;
+      video.playbackRate = 1.5;
+      video.dispatchEvent(new Event("ratechange"));
+    } else if (action === "seek") {
+      video.seeking = true;
+      video.dispatchEvent(new Event("seeking"));
+      video.currentTime = 45;
+      video.seeking = false;
+      video.dispatchEvent(new Event("seeked"));
+    } else {
+      video.pause();
+      await flush();
+      await video.play();
+      await flush();
+    }
+    assert.ok(previous.stopped < 2.05);
+    const current = session.sources.get(k);
+    assert.equal(current.playbackRate.value, video.playbackRate);
+    assert.deepEqual(current.playbackRate.events, []);
+  }
+});
+
+test("other browsers and nonstandard speeds retain the usual steady drift correction", () => {
+  for (const [safari, rate] of [[false, 1], [true, 1.25]]) {
+    const { session, graph, video, engine, advance } = sessionSandbox({
+      safari, video: { currentTime: 3, playbackRate: rate, preservesPitch: false },
+    });
+    engine.deliver({ ...chunk(0), streamId: session.workerId });
+    const before = session.sources.get(0);
+    for (let i = 1; i <= 8; i++) {
+      advance(250);
+      graph.ctx.currentTime = i / 4;
+      video.currentTime = 3.022 + i * rate / 4;
+      session.tick();
+    }
+    assert.notEqual(session.sources.get(0), before);
+    assert.equal(session.anchor.media, video.currentTime);
+    assert.equal(session.sources.get(0).playbackRate.value, rate);
   }
 });
 
