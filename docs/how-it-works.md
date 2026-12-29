@@ -107,10 +107,15 @@ returns within 400 ms, the analyser disconnects and the session waits
 for the clock to move.
 
 At normal speed Firefox can stop the picture a few milliseconds ahead of
-the voice. Musicless finishes that speech within its usual 32 ms stop
-window. If sound returns before the playhead advances more than 15 ms,
-the voice starts at the frozen position. The usual 10 ms for scheduling
-come from the audio clock, leaving those first samples intact.
+the voice. It can also start the first voice buffer late. A short signal
+scheduled alongside that buffer goes only to a separate analyser. Its
+first sample measures the delay. When buffering begins, Musicless lets
+the voice reach the frozen position within the usual 32 ms stop window.
+Only a measured late start in the first chunk can extend that window,
+up to the 45 ms sync limit. Pause and seek still fade immediately.
+If sound returns before the playhead advances more than 15 ms, the
+voice starts at the frozen position. The 10 ms scheduling lead comes
+from the audio clock, keeping the first samples.
 
 A paused or reset video never has audio scheduled. A rate change re-anchors
 at the new speed with SoundTouch keeping the pitch. The stretched voice is

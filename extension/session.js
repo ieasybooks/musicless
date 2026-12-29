@@ -452,13 +452,16 @@ export class Session {
       const busCtx = bus.context;
       if (busCtx.state !== "closed") {
         const now = busCtx.currentTime;
-        const stopAt = now + 8 * FADE_SECONDS;
-        // Firefox can freeze a frame ahead of the voice. Finish that audio
-        // within the existing stop window before fading at the playhead.
+        let stopAt = now + 8 * FADE_SECONDS;
+        // The next chunk already has its own start time. Only the
+        // first one can still be behind by the measured delay.
         const behind = this.buffering && this.anchor?.rate === 1 && this.anchor.context === busCtx
           ? this.buffering.media - (this.anchor.media + now - this.anchor.ctx) : 0;
         if (behind > FADE_SECONDS && behind <= DRIFT_LIMIT && now - this.anchor.ctx >= SCHEDULE_LEAD + FADE_IN_SECONDS) {
-          const end = Math.min(now + behind, stopAt);
+          const delay = chunkIndex(this.buffering.media) === chunkIndex(this.anchor.media) ? this.anchor.startDelay : 0;
+          // Only a measured late start can extend the fade, never past the sync limit.
+          const end = delay ? Math.min(now + behind + delay, now + DRIFT_LIMIT) : Math.min(now + behind, stopAt);
+          stopAt = Math.max(stopAt, end);
           bus.gain.setValueAtTime(1, end - FADE_SECONDS);
           bus.gain.linearRampToValueAtTime(0, end);
         } else {
@@ -493,6 +496,31 @@ export class Session {
     if (IN_FIREFOX && this.attached && !video.paused && !video.seeking && !this.buffering && !this.anchor) {
       this.buffering = { media: video.currentTime };
     }
+  }
+
+  // Firefox may start a source a block late even when start() was on time.
+  // A ramp scheduled in the same task counts down on the audio clock. Its
+  // first rendered sample tells us how late the voice started. This signal
+  // goes only to its own analyser, never to the output.
+  measureStart(anchor) {
+    const { context, ctx: when } = anchor;
+    const meter = context.createAnalyser();
+    meter.fftSize = 8192;
+    const marker = context.createConstantSource();
+    marker.offset.setValueAtTime(DRIFT_LIMIT, when);
+    marker.offset.linearRampToValueAtTime(0, when + DRIFT_LIMIT);
+    marker.connect(meter);
+    marker.onended = () => {
+      marker.disconnect();
+      if (this.anchor !== anchor) return;
+      const samples = new Float32Array(meter.fftSize);
+      meter.getFloatTimeDomainData(samples);
+      if (samples[0] !== 0) return; // the meter may have lost the start
+      const first = samples.find(value => value > 0);
+      if (first && DRIFT_LIMIT - first >= 1 / context.sampleRate) anchor.startDelay = DRIFT_LIMIT - first;
+    };
+    marker.start(when);
+    marker.stop(when + DRIFT_LIMIT);
   }
 
   // Firefox can fire playing before the video clock or audio resumes.
@@ -543,6 +571,7 @@ export class Session {
     const k = chunkIndex(media);
     // Inside a crossfade the previous chunk's tail is still audible.
     for (let i = chunkIndex(Math.max(0, media - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i);
+    if (resume && this.sources.has(chunkIndex(media))) this.measureStart(this.anchor);
   }
 
   schedule(k) {

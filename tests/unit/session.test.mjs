@@ -48,6 +48,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
         };
       },
       createGain: () => ({ gain: param(), context: c, connect() {}, disconnect() {} }),
+      createConstantSource: () => ({ offset: param(), start() {}, stop() {}, connect() {}, disconnect() {} }),
       createBufferSource: () => {
         const source = {
           context: c,
@@ -565,6 +566,86 @@ test("Firefox fades at the frozen playhead without extending the stop window", (
   assert.equal(meters.size, 0);
   assert.equal(started.length, 2);
   assert.ok(Math.abs(started[1].offset - video.currentTime) < 1e-8);
+});
+
+// Give the ramp the same late start observed in Firefox. Its first sample
+// has already counted down by the time the first buffer enters the graph.
+function firefoxStart(delay, { clipped = false } = {}) {
+  const run = afterStall();
+  const { ctx, started, sound, poll } = run;
+  const createMarker = ctx.createConstantSource;
+  const marker = createMarker();
+  ctx.createConstantSource = () => marker;
+  marker.start = when => { marker.when = when; };
+  marker.stop = when => { marker.until = when; };
+  const meter = ctx.createAnalyser();
+  const createAnalyser = ctx.createAnalyser;
+  ctx.createAnalyser = () => meter;
+  marker.connect = dest => assert.equal(dest, meter);
+  marker.disconnect = () => { marker.disconnected = true; };
+  meter.getFloatTimeDomainData = samples => {
+    samples[clipped ? 0 : 128] = marker.until - marker.when - delay;
+  };
+  sound();
+  poll();
+  ctx.createAnalyser = createAnalyser;
+  ctx.createConstantSource = createMarker;
+  assert.equal(marker.when, started[0].when);
+  assert.ok(Math.abs(marker.until - marker.when - 0.045) < 1e-8);
+  return { ...run, marker };
+}
+
+test("Firefox includes a late start in the fade at the first stall only", () => {
+  for (const step of ["first chunk", "later chunk", "incomplete measurement"]) {
+    const { session, video, ctx, marker } = firefoxStart(0.011333, { clipped: step === "incomplete measurement" });
+    marker.onended();
+    assert.ok(marker.disconnected);
+    const elapsed = step === "later chunk" ? 5 : 1;
+    ctx.currentTime += elapsed;
+    video.currentTime += elapsed + 0.010667;
+    let end;
+    session.bus.gain.linearRampToValueAtTime = (_, when) => { end = when; };
+    video.readyState = 2;
+    video.dispatchEvent(new Event("waiting"));
+    const expected = step === "first chunk" ? 0.032 : 0.020667;
+    assert.ok(Math.abs(end - ctx.currentTime - expected) < 1e-7, step);
+  }
+});
+
+test("only a measured late start can extend a Firefox buffering fade, within the sync limit", () => {
+  for (const delay of [0.011333, 0.022]) {
+    const { session, video, ctx, marker, started, poll } = firefoxStart(delay);
+    marker.onended();
+    ctx.currentTime += 1;
+    video.currentTime += 1.021333;
+    let end;
+    session.bus.gain.linearRampToValueAtTime = (_, when) => { end = when; };
+    video.readyState = 2;
+    video.dispatchEvent(new Event("waiting"));
+    assert.ok(Math.abs(end - ctx.currentTime - Math.min(0.031333 + delay, 0.045)) < 1e-7);
+    assert.equal(started[0].source.stopped, end);
+    ctx.currentTime += 3;
+    session.tick();
+    video.readyState = 3;
+    video.dispatchEvent(new Event("playing"));
+    poll();
+    assert.equal(started.length, 2);
+    assert.ok(Math.abs(started[1].offset - video.currentTime) < 1e-7);
+    assert.equal(started[1].when, ctx.currentTime + 0.01);
+  }
+});
+
+test("a stale Firefox measurement cannot move the next voice", () => {
+  const { session, video, marker, poll } = firefoxStart(0.011333);
+  video.seeking = true;
+  video.dispatchEvent(new Event("seeking"));
+  video.currentTime = 4;
+  video.seeking = false;
+  video.dispatchEvent(new Event("seeked"));
+  poll();
+  marker.onended();
+  assert.ok(marker.disconnected);
+  assert.equal(session.anchor.startDelay, undefined);
 });
 
 test("Firefox never holds a fade open for a pause, a seek or a large clock error", () => {
