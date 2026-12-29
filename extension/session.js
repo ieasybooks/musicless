@@ -629,6 +629,12 @@ export class Session {
     if (!keepClock) this.ctxClock = null;
   }
 
+  fadeIn(bus, start) {
+    this.fadeInStart = start;
+    bus.gain.setValueAtTime(0, start);
+    bus.gain.linearRampToValueAtTime(1, start + FADE_IN_SECONDS);
+  }
+
   fadeOut(bus, sources, replacement) {
     this.trace({ e: "stop", n: sources.size });
     const busCtx = bus.context;
@@ -640,11 +646,18 @@ export class Session {
       const end = start + FADE_IN_SECONDS;
       bus.gain.setValueAtTime(1, start);
       bus.gain.linearRampToValueAtTime(0, end);
-      replacement.gain.setValueAtTime(0, start);
-      replacement.gain.linearRampToValueAtTime(1, end);
+      this.fadeIn(replacement, start);
+    } else if (now <= this.fadeInStart) {
+      stopAt = now; // a voice still waiting to start must never sound
     } else {
-      if (IN_SAFARI) bus.gain.cancelScheduledValues(now); // no pending fade-in after a stop
-      const end = this.bufferingEnd(busCtx, now, stopAt);
+      // A pending ramp can bring the old voice back to full volume after
+      // a stop. Shorten it to the level reached now, then fade from there.
+      const level = (now - this.fadeInStart) / FADE_IN_SECONDS;
+      if (level < 1) {
+        bus.gain.cancelScheduledValues(now);
+        bus.gain.linearRampToValueAtTime(level, now);
+      }
+      const end = level < 1 ? null : this.bufferingEnd(busCtx, now, stopAt);
       if (end !== null) {
         stopAt = Math.max(stopAt, end);
         bus.gain.setValueAtTime(1, end - FADE_SECONDS);
@@ -746,7 +759,7 @@ export class Session {
     }
     this.noteClock();
     if (DEBUG) this.stats.resyncs++;
-    if (IN_SAFARI || IN_FIREFOX) this.driftStrikes = 0;
+    this.driftStrikes = 0;
     this.recentDrift = [];
     this.trace({ e: "resync", rate: video.playbackRate });
     // The first frame already took the scheduling lead. Start immediately
@@ -828,8 +841,7 @@ export class Session {
     if (!this.bus) {
       // Each playback run fades in, so re-anchoring crossfades instead of cutting.
       this.bus = ctx.createGain();
-      this.bus.gain.setValueAtTime(0, when);
-      this.bus.gain.linearRampToValueAtTime(1, when + FADE_IN_SECONDS);
+      this.fadeIn(this.bus, when);
       this.bus.connect(this.graph.output);
     }
     let source;

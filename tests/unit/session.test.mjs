@@ -716,12 +716,62 @@ test("a stale Firefox measurement cannot move the next voice", () => {
   assert.equal(session.anchor.startDelay, undefined);
 });
 
+for (const firefox of [false, true]) {
+  test(`${firefox ? "Firefox" : "Chrome"} cancels an upcoming voice before it can sound`, () => {
+    const { video, ctx, started, sound, poll } = afterStall({ firefox });
+    sound();
+    poll();
+    assert.ok(started[0].when > ctx.currentTime);
+    video.pause();
+    video.dispatchEvent(new Event("pause"));
+    assert.equal(started[0].source.stopped, ctx.currentTime);
+  });
+
+  test(`${firefox ? "Firefox" : "Chrome"} stops a voice that is still fading in`, () => {
+    const { session, ctx, video, sound, poll } = afterStall({ firefox });
+    sound();
+    poll();
+    const events = [];
+    const gain = session.bus.gain;
+    gain.cancelScheduledValues = time => events.push(["cancel", time]);
+    gain.linearRampToValueAtTime = (level, time) => events.push(["ramp", Math.round(level * 100), time]);
+    gain.setTargetAtTime = (target, time) => events.push(["fade", target, time]);
+    ctx.currentTime += 0.015;
+    video.seeking = true;
+    video.dispatchEvent(new Event("seeking"));
+    assert.deepEqual(events, [["cancel", ctx.currentTime], ["ramp", 50, ctx.currentTime], ["fade", 0, ctx.currentTime]]);
+  });
+}
+
+test("Chrome ignores a single clock spike after a seek even if one came before it", () => {
+  const { session, ctx, video, advance, engine } = sessionSandbox({ video: { currentTime: 2 } });
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  const tick = (time) => {
+    advance(250);
+    ctx.currentTime += 0.25;
+    video.currentTime = time;
+    session.tick();
+  };
+  tick(2.32); // 70 ms ahead
+  video.seeking = true;
+  video.currentTime = 6;
+  video.dispatchEvent(new Event("seeking"));
+  video.seeking = false;
+  video.dispatchEvent(new Event("seeked"));
+  const voice = session.sources.get(0);
+  assert.ok(voice);
+  tick(6.32);
+  assert.equal(session.sources.get(0), voice, "the first spike after seeking is not persistent drift");
+  tick(6.57);
+  assert.notEqual(session.sources.get(0), voice, "two fresh readings still correct the drift");
+});
+
 test("Firefox never holds a fade open for a pause, a seek or a large clock error", () => {
-  for (const action of ["pause", "seek", "large drift", "still fading in"]) {
+  for (const action of ["pause", "seek", "large drift", "before start"]) {
     const { session, video, ctx, poll, sound, started } = afterStall();
     sound();
     poll();
-    const elapsed = action === "still fading in" ? 0.005 : 1;
+    const elapsed = action === "before start" ? 0.005 : 1;
     ctx.currentTime += elapsed;
     video.currentTime += elapsed + (action === "large drift" ? 0.1 : 0.021);
     let fadeAt;
@@ -729,7 +779,8 @@ test("Firefox never holds a fade open for a pause, a seek or a large clock error
     video.paused = action === "pause";
     video.seeking = action === "seek";
     video.dispatchEvent(new Event(video.paused ? "pause" : video.seeking ? "seeking" : "waiting"));
-    assert.equal(fadeAt, ctx.currentTime, action);
+    if (action === "before start") assert.equal(started[0].source.stopped, ctx.currentTime);
+    else assert.equal(fadeAt, ctx.currentTime, action);
     assert.ok(started[0].source.stopped <= ctx.currentTime + 0.032);
   }
 });
