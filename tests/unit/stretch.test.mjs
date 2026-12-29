@@ -136,3 +136,41 @@ test("it has ended once all of it has played, and not when stopped before it was
   for (const source of sources) source.onended();
   assert.equal(ended, 1, "stopped, not ended");
 });
+
+test("temporary pitch-preserving recovery ends on the requested clock, including across slices", () => {
+  for (const rate of [1, 1.5]) {
+    const ctx = context();
+    const input = voice(8 * RATE);
+    const from = 0.25;
+    const tempo = rate * 0.96;
+    const playback = new StretchedPlayback(buffer(input), from, rate, 1, { context: ctx }, { tempo, until: 4 });
+    playback.fill(1.75);
+    assert.equal(playback.wsola.tempo, tempo);
+    playback.fill(Infinity);
+    const frames = Math.round((3 + (8 - from - 3 * tempo) / rate) * RATE);
+    assert.ok(Math.abs(playback.made - frames) <= 1);
+    const played = timeline(ctx, 1, playback.made);
+    for (let i = 0; i < frames - RATE / 10; i += RATE / 10) {
+      const slice = played.subarray(i, i + RATE / 10);
+      assert.ok(slice.some(x => Math.abs(x) > 0.1), "no missing speech");
+    }
+    if (rate === 1) {
+      assert.deepEqual([...played.slice(0, 2048)], [...input.slice(from * RATE, from * RATE + 2048)]);
+      assert.deepEqual([...played.slice(-2048)], [...input.slice(-2048)]);
+    } else assert.equal(playback.wsola.tempo, rate);
+  }
+});
+
+test("a correction at the very end of a chunk cannot read outside the audio", () => {
+  for (const left of [1, 80, 900, 2048, 4096, 2 * RATE]) {
+    const audio = buffer(voice(2 * RATE));
+    const copy = audio.copyFromChannel;
+    audio.copyFromChannel = (target, channel, at) => {
+      assert.ok(at >= 0 && at + target.length <= audio.length);
+      copy(target, channel, at);
+    };
+    const playback = new StretchedPlayback(audio, 2 - left / RATE, 1, 0, { context: context() }, { tempo: 0.96, until: 3 });
+    playback.fill(Infinity);
+    assert.equal(playback.made, Math.ceil(left / 0.96));
+  }
+});
