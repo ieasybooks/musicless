@@ -65,6 +65,15 @@ export class PlaybackIntent {
     if (!this.video.paused) this._command("pause");
   }
 
+  // A discarded source cannot be resumed. Drop its hold without calling play().
+  cancel() {
+    if (this.disposed) return;
+    this.held = false;
+    this.wantsPlay = false;
+    this._mark();
+    if (!this.video.paused) this._command("pause");
+  }
+
   release() {
     if (this.disposed || !this.held) return;
     this.held = false;

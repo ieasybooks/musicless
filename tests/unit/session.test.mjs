@@ -134,6 +134,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
     URL,
     t: (key) => key, // i18n.js: failure messages by key
     StretchedPlayback,
+    window: new EventTarget(),
     document,
   };
   const page = new EventTarget();
@@ -1215,6 +1216,197 @@ for (const autoStart of [true, false]) {
     assert.equal(session.on, !autoStart);
   });
 }
+
+// Safari can empty a background tab and give the same video a new blob URL.
+function backgroundWatch(autoStart, { safari = true, ad = false, path = "/watch", disposeOnHide = false, playing = false } = {}) {
+  const doc = { hidden: false };
+  const player = { classList: { contains: name => ad && name === "ad-showing" } };
+  const w = sessionSandbox({
+    safari, document: doc, settings: { autoStart }, streams: { "blob:a": 1, "blob:b": 2, "blob:c": 3 },
+    video: { paused: true, closest: selector => selector === "#movie_player" ? player : null },
+  });
+  const { session, video, env } = w;
+  const navigate = id => Object.assign(env.location, { pathname: path, href: `https://m.youtube.com${path}?v=${id}` });
+  navigate("nr5Pj6GQL2o");
+  session.toggle();
+  if (playing) {
+    video.paused = false;
+    video.dispatchEvent(new Event("play"));
+  }
+  doc.hidden = true;
+  env.window.dispatchEvent(new Event("visibilitychange"));
+  if (disposeOnHide) {
+    // On iPhone, YouTube drops src before visibilitychange reaches document's
+    // bubble listeners. currentSrc still has the old blob even at emptied.
+    video.src = "";
+    video.duration = NaN;
+    video.readyState = 0;
+    video.paused = true;
+    w.advance(7);
+  }
+  doc.dispatchEvent(new Event("visibilitychange"));
+  return {
+    ...w, navigate,
+    show() { doc.hidden = false; doc.dispatchEvent(new Event("visibilitychange")); },
+    empty() {
+      video.src = video.currentSrc = "";
+      video.duration = NaN;
+      video.dispatchEvent(new Event("emptied"));
+    },
+    load(src = "blob:b") {
+      video.src = video.currentSrc = src;
+      video.dispatchEvent(new Event("loadstart"));
+    },
+    metadata(duration = 200, showingAd = false) {
+      ad = showingAd;
+      video.duration = duration;
+      video.dispatchEvent(new Event("loadedmetadata"));
+    },
+  };
+}
+
+for (const autoStart of [true, false]) {
+  for (const tab of [false, true]) {
+    test(`iPhone loses src during hide, default ${autoStart}, return from ${tab ? "another tab" : "Home"}`, async () => {
+      const w = backgroundWatch(autoStart, { disposeOnHide: true, playing: true });
+      const { session, video, graph, capture, engine, advance } = w;
+      const plays = [];
+      video.addEventListener("play", () => plays.push(video.muted));
+      assert.equal(video.paused, true, "visibility must not play the discarded source");
+      video.dispatchEvent(new Event("emptied"));
+      capture.urls.delete("blob:a");
+      session.onCaptureClosed(1);
+      session.checkSource(); // a capture notification can still see the stale URL
+      advance(tab ? 180000 : 60000);
+      session.tick();
+      assert.equal(session.failure, null, "no reload dialog for a discarded source");
+      assert.equal(session.attached, false);
+      w.show();
+      // Capture can announce the replacement before currentSrc catches up.
+      video.src = "blob:b";
+      session.checkSource();
+      if (tab) video.dispatchEvent(new Event("emptied"));
+      w.load();
+      await flush();
+      assert.deepEqual(plays, [], "no old play request should survive the reset");
+      assert.equal(video.muted, true, "silent until metadata identifies the video");
+      if (tab) {
+        // The player can try to start between loadstart and loadedmetadata.
+        await video.play();
+        await flush();
+        assert.equal(video.paused, true);
+        assert.equal(video.muted, true);
+      }
+      w.metadata();
+      video.readyState = 4;
+      session.tick();
+      await flush();
+      assert.equal(session.on, !autoStart);
+      assert.equal(graph.original.gain.value, autoStart ? 1 : 0);
+      assert.equal(video.paused, true);
+      assert.equal(session.intent.held, false);
+      assert.equal(session.intent.wantsPlay, false);
+      assert.equal(session.failure, null);
+      if (session.on) engine.deliver({ ...chunk(0), streamId: session.workerId });
+      await video.play();
+      await flush();
+      assert.equal(video.paused, false, "Play works after recovery");
+      assert.equal(video.muted, !autoStart);
+    });
+  }
+
+  test(`Safari restores the same watch video's choice against default ${autoStart} on return`, () => {
+    const w = backgroundWatch(autoStart);
+    w.empty();
+    w.show();
+    w.load();
+    assert.equal(w.graph.original.gain.value, 0, "no original sound while the new source is unknown");
+    w.metadata();
+    assert.equal(w.session.on, !autoStart);
+    assert.equal(w.graph.original.gain.value, autoStart ? 1 : 0);
+    assert.equal(w.video.paused, true);
+    w.load("blob:c");
+    w.metadata();
+    assert.equal(w.session.on, autoStart, "the override was consumed");
+  });
+}
+
+for (const [scenario, options] of [
+  ["a video that finished in the background", { ended: true }],
+  ["a different video", { navigate: true }],
+  ["navigation during loading", { lateNavigation: true }],
+  ["a second source", { interrupted: true }],
+  ["an ad", { showingAd: true }],
+  ["a choice made during an ad", { ad: true }],
+  ["an embed", { path: "/embed/test" }],
+  ["a shorter replacement", { duration: 15 }],
+  ["a live replacement", { duration: Infinity }],
+  ["a source switch without disposal", { intact: true }],
+  ["other browsers", { safari: false }],
+]) {
+  test(`a source replacement keeps the default for ${scenario}`, () => {
+    const w = backgroundWatch(true, options);
+    if (options.ended) w.video.dispatchEvent(new Event("ended"));
+    if (!options.intact) w.empty();
+    if (options.navigate) w.navigate("ZK3O402wf1c");
+    w.load();
+    if (options.interrupted) w.load("blob:c");
+    if (options.lateNavigation) w.navigate("ZK3O402wf1c");
+    w.metadata(options.duration, options.showingAd);
+    w.show();
+    assert.equal(w.session.on, true);
+    assert.equal(w.graph.original.gain.value, 0);
+  });
+}
+
+test("a capture update before Safari delivers emptied cannot release an old hold into play", async () => {
+  const { video, session, advance } = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  const plays = [];
+  video.addEventListener("play", () => plays.push(video.muted));
+  video.currentSrc = "";
+  session.checkSource();
+  advance(60000);
+  session.tick();
+  await flush();
+  assert.deepEqual(plays, []);
+  assert.equal(video.paused, true);
+  assert.equal(session.intent.held, false);
+  assert.equal(session.failure, null);
+});
+
+test("returning to an intact video does not save the override for a later reload", () => {
+  const w = backgroundWatch(true);
+  w.show();
+  w.video.paused = false;
+  w.video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(w.session.on, false);
+  w.empty();
+  w.load();
+  w.metadata();
+  assert.equal(w.session.on, true);
+});
+
+test("Safari keeps a manual On choice during recovery but uses default Off for another video", () => {
+  const w = backgroundWatch(false);
+  w.empty();
+  w.load();
+  assert.equal(w.graph.original.gain.value, 0);
+  w.navigate("ZK3O402wf1c");
+  w.metadata();
+  assert.equal(w.session.on, false);
+  assert.equal(w.graph.original.gain.value, 1);
+});
+
+test("a new choice takes priority during recovery", () => {
+  const w = backgroundWatch(false);
+  w.empty();
+  w.load();
+  w.session.turnOff();
+  w.metadata();
+  w.show();
+  assert.equal(w.session.on, false);
+  assert.equal(w.graph.original.gain.value, 1);
+});
 
 test("in Safari, logical user mute drives output gain and hidden paused tabs release the engine and the sound quickly", async () => {
   const doc = { hidden: true };

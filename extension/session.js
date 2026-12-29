@@ -79,6 +79,14 @@ function sourceOf(video) {
   return objectNames.get(video.srcObject);
 }
 
+// Ads share the address of the watch page. Only match its main player.
+function watchId(video) {
+  if (location.pathname !== "/watch") return null;
+  const player = video.closest("#movie_player");
+  if (!player || player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting")) return null;
+  return new URL(location.href).searchParams.get("v");
+}
+
 // During a small sync correction the anchor is the point where we return
 // to normal speed. On each side the two clocks are related by a fixed rate.
 function mediaAt(anchor, time) {
@@ -110,6 +118,7 @@ export class Session {
     this.anchor = null;
     this.buffering = null; // Firefox: wait for media to move from this position
     this.sourceUrl = null;
+    this.hiddenChoice = null; // a Safari watch video may lose its source while away
     this.streamId = null; // the captured stream
     this.workerId = null; // the worker's copy of it, while attached
     this.attached = false;
@@ -160,6 +169,8 @@ export class Session {
     on("ratechange", () => this.resync());
     on("waiting", () => this.stopAll({ buffering: true })); // the video is buffering: its clock stops
     on("timeupdate", () => {
+      // Playback continued on the original source. A later change is unrelated.
+      if (this.hiddenChoice?.stage === "hidden" && !document.hidden && !video.paused) this.hiddenChoice = null;
       if (video.currentTime !== this.lastClock) this.noteClock();
       if (this.buffering && video.readyState >= 3 && video.currentTime !== this.buffering.media) this.resync();
     });
@@ -169,19 +180,49 @@ export class Session {
     });
     on("loadstart", () => this.checkSource());
     // A reset element fires no pause event: stop what was scheduled at once.
-    on("emptied", () => {
+    const emptied = () => {
+      if (this.hiddenChoice?.stage === "hidden") this.hiddenChoice.stage = "emptied";
       this.stopAll();
       this.checkSource();
-    });
+    };
+    on("emptied", emptied);
     on("abort", () => this.stopAll());
     on("encrypted", () => this.fail("protected"));
-    // Safari pauses a muted video when its page is hidden, and plays it again
-    // when the page shows, even if the user paused it in between. One that only
-    // Musicless mutes can be heard, so it does what the user wants instead.
+    // YouTube can remove src and lose duration during visibilitychange, before
+    // the event reaches document's bubble listeners. Remember the choice first.
+    this.onHide = () => {
+      if (document.hidden && this.sourceUrl && !this.hiddenChoice) {
+        const id = this.settings.consented && this.on !== this.settings.autoStart && watchId(video);
+        if (id && this.sourceUrl.startsWith("blob:") && !video.ended && Number.isFinite(video.duration) && video.duration > 0) {
+          this.hiddenChoice = { id, url: this.sourceUrl, duration: video.duration, on: this.on, stage: "hidden" };
+        }
+      }
+    };
+    // WebKit pauses muted videos on hide and can restart them on return.
+    // Restore user intent only while the same source is still present.
     this.onVisibility = () => {
+      if (this.hiddenChoice) {
+        if (this.hiddenChoice.stage !== "hidden") return;
+        // Cancel a pending hold before a capture update can release it.
+        if (!video.src && !Number.isFinite(video.duration)) return emptied();
+        if (video.src !== this.hiddenChoice.url) return;
+      }
       if (video.dataset.musiclessNativeSilence === "1" && !isMuted(video) && video.volume > 0) this.intent.restore();
     };
-    if (IN_SAFARI) document.addEventListener("visibilitychange", this.onVisibility);
+    if (IN_SAFARI) {
+      window.addEventListener("visibilitychange", this.onHide, true);
+      document.addEventListener("visibilitychange", this.onVisibility);
+      on("ended", () => { this.hiddenChoice = null; });
+      on("loadedmetadata", () => {
+        const choice = this.hiddenChoice;
+        if (choice?.stage !== "loading" || sourceOf(video) !== this.sourceUrl) return;
+        this.hiddenChoice = null;
+        const same = choice.id === watchId(video) && Math.abs(video.duration - choice.duration) < 0.1;
+        if (same) this.intent.cancel(); // a native play event may still be queued
+        const remove = same ? choice.on : this.settings.autoStart;
+        if (!remove) this.turnOff();
+      });
+    }
     capture.watch(this);
     this.timer = setInterval(() => this.tick(), TICK_MS);
     this.checkSource();
@@ -203,6 +244,7 @@ export class Session {
   }
 
   turnOn() {
+    this.hiddenChoice = null;
     resumeAudio();
     this.on = true;
     this.failure = null;
@@ -211,6 +253,7 @@ export class Session {
   }
 
   turnOff() {
+    this.hiddenChoice = null;
     this.on = false;
     this.failure = null;
     this.stopProcessing();
@@ -237,6 +280,7 @@ export class Session {
 
   // The user turned Musicless on, or off again (the welcome page, the popup).
   consentChanged() {
+    this.hiddenChoice = null;
     this.failure = null;
     if (this.settings.consented) {
       if (this.on && this.sourceUrl) this.startSource();
@@ -253,7 +297,10 @@ export class Session {
     this.disposed = true;
     clearInterval(this.timer);
     for (const [type, handler] of this.listeners) this.video.removeEventListener(type, handler);
-    document.removeEventListener("visibilitychange", this.onVisibility);
+    if (IN_SAFARI) {
+      window.removeEventListener("visibilitychange", this.onHide, true);
+      document.removeEventListener("visibilitychange", this.onVisibility);
+    }
     this.capture.unwatch(this);
     this.stopProcessing();
     releaseRoute(this.video);
@@ -266,14 +313,26 @@ export class Session {
   // Follow the element's current Media Source: a new one is a new video or an ad.
   checkSource() {
     if (this.disposed) return;
-    const url = sourceOf(this.video);
+    const choice = this.hiddenChoice;
+    const current = sourceOf(this.video);
+    // iPhone can still report the discarded blob in currentSrc at emptied.
+    // Waiting for its capture to reopen would cause a false reload dialog.
+    const url = choice?.stage === "emptied" && current === choice.url && this.video.src !== current ? "" : current;
     if (url !== this.sourceUrl) {
       this.stopProcessing();
       this.sourceUrl = url;
       this.failure = null; // a failure belonged to the previous source
       this.stats.firstAudioMs = null;
-      // Player choices belong to one video; each new source uses the default.
-      if (url) this.on = this.settings.autoStart;
+      if (url) {
+        // Only the first replacement can be the same video. Keep the original
+        // silent until its duration and watch ID confirm the match.
+        if (choice?.stage === "emptied" && url.startsWith("blob:") && choice.id === watchId(this.video)) {
+          choice.stage = "loading";
+        } else {
+          this.hiddenChoice = null;
+        }
+        this.on = this.settings.autoStart || !!this.hiddenChoice;
+      }
       if (this.on && url) this.startSource();
       else if (this.graph && !this.on) setOriginalAudible(this.graph, true);
     } else if (this.on && !this.failure && !this.streamId && url) {
@@ -770,6 +829,9 @@ export class Session {
 
   tick() {
     if (this.disposed) return;
+    // After disposal neither a pending hold nor an automatic play before
+    // metadata should start the replacement. A fresh Play works once identified.
+    if (this.hiddenChoice && this.hiddenChoice.stage !== "hidden") this.intent.cancel();
     if (this.on && this.settings.consented && !this.failure && !chrome.runtime?.id) this.fail("updated");
     if (IN_SAFARI && this.on && this.settings.consented && this.graph &&
         this.video.dataset.musiclessNativeSilence !== "1") {
