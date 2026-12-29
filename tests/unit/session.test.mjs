@@ -635,6 +635,72 @@ test("only a measured late start can extend a Firefox buffering fade, within the
   }
 });
 
+// A Firefox seek starts the voice 10 ms in the future. Take one clock
+// reading during playback, then freeze the video at a known offset.
+function firefoxBuffer(behind, delay, clipped = false) {
+  const run = firefoxStart(delay, { clipped });
+  const { session, video, ctx, marker } = run;
+  marker.onended();
+  ctx.currentTime += 0.25;
+  video.currentTime += 0.26;
+  session.tick();
+  ctx.currentTime += 0.75;
+  video.currentTime = session.anchor.media + (ctx.currentTime - session.anchor.ctx) + behind;
+  video.readyState = 2;
+  video.dispatchEvent(new Event("waiting"));
+  return run;
+}
+
+test("Firefox can finish 42 ms of speech with a verified on-time start", () => {
+  for (const clipped of [true, false]) {
+    const { started, ctx } = firefoxBuffer(0.042, 0, clipped);
+    const stop = started[0].source.stopped - ctx.currentTime;
+    assert.ok(Math.abs(stop - (clipped ? 0.032 : 0.042)) < 1e-7);
+  }
+});
+
+test("Firefox splits a measured 64 ms gap across a buffering stop without skipping speech", () => {
+  const { session, ctx, video, started, poll } = firefoxBuffer(0.052667, 0.011333);
+  assert.ok(Math.abs(started[0].source.stopped - ctx.currentTime - 0.045) < 1e-7);
+  video.dispatchEvent(new Event("waiting"));
+  ctx.currentTime += 3;
+  session.tick();
+  video.readyState = 3;
+  video.dispatchEvent(new Event("playing"));
+  poll();
+  assert.equal(started.length, 2);
+  assert.equal(started[1].when, ctx.currentTime);
+  assert.ok(Math.abs(started[1].offset - (video.currentTime - 0.019)) < 1e-7);
+  assert.equal(session.buffering, null);
+});
+
+test("Firefox bounds the buffering remainder and drops it after a pause, seek or later frame", () => {
+  for (const action of ["pause", "seek", "speed", "later frame", "one frame", "too far", "clipped"]) {
+    const { session, ctx, video, started, poll } = firefoxBuffer(action === "too far" ? 0.1 : 0.063, 0.022, action === "clipped");
+    assert.ok(started[0].source.stopped <= ctx.currentTime + 0.045);
+    if (action === "pause" || action === "seek") {
+      video.paused = action === "pause";
+      video.seeking = action === "seek";
+      video.dispatchEvent(new Event(video.paused ? "pause" : "seeking"));
+      assert.equal(session.buffering, null);
+      continue;
+    }
+    if (action === "later frame") video.currentTime += 0.02;
+    if (action === "one frame") video.currentTime += 0.01;
+    if (action === "speed") {
+      video.playbackRate = 1.5;
+      video.preservesPitch = false;
+    }
+    ctx.currentTime += 3;
+    video.readyState = 3;
+    video.dispatchEvent(new Event("playing"));
+    poll();
+    const lag = video.currentTime - session.anchor.media;
+    assert.ok(Math.abs(lag - (action === "one frame" ? 0.035 : 0)) < 1e-7, action);
+    assert.equal(started.length, 2);
+  }
+});
+
 test("a stale Firefox measurement cannot move the next voice", () => {
   const { session, video, marker, poll } = firefoxStart(0.011333);
   video.seeking = true;

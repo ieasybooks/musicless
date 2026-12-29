@@ -126,11 +126,18 @@ the voice. It can also start the first voice buffer late. A short signal
 scheduled alongside that buffer goes only to a separate analyser. Its
 first sample measures the delay. When buffering begins, Musicless lets
 the voice reach the frozen position within the usual 32 ms stop window.
-Only a measured late start in the first chunk can extend that window,
-up to the 45 ms sync limit. Pause and seek still fade immediately.
-If sound returns before the playhead advances more than 15 ms, the
-voice starts at the frozen position. The 10 ms scheduling lead comes
-from the audio clock, keeping the first samples.
+For the first chunk, a complete start measurement, even one showing no
+delay, lets the voice finish up to the 45 ms sync limit. Pause and seek
+still fade immediately.
+
+If the playhead has advanced by at most 15 ms when sound returns,
+the voice normally starts at the frozen position with a 10 ms scheduling
+lead. When the first chunk was still behind after 45 ms and an earlier
+clock reading also showed a lag, Musicless can instead start immediately
+with the unplayed speech. It leaves 10 ms for the device and subtracts
+any playhead movement, so at most 35 ms carries over. It ignores gaps
+over 90 ms for this recovery and discards the remainder on a pause,
+a seek or a different playback speed.
 
 A paused or reset video never has audio scheduled. A rate change re-anchors
 at the new speed with SoundTouch keeping the pitch. The stretched voice is

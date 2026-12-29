@@ -454,11 +454,35 @@ export class Session {
     if (this.events.length > 120) this.events.shift();
   }
 
+  // Firefox can freeze the picture before the voice finishes the word.
+  // Only the first chunk can still be late by the measured start delay.
+  bufferingEnd(context, now, stopAt) {
+    const { anchor, buffering } = this;
+    if (!buffering || anchor?.rate !== 1 || anchor.context !== context) return null;
+    const behind = contextAt(anchor, buffering.media) - now;
+    const delay = chunkIndex(buffering.media) === anchor.startChunk ? anchor.startDelay : undefined;
+    if (behind <= FADE_SECONDS ||
+        now - (anchor.started ?? anchor.ctx) < SCHEDULE_LEAD + FADE_IN_SECONDS) return null;
+
+    const gap = behind + (delay ?? 0);
+    // A single jump at the stop is not evidence of missing speech. Only
+    // keep a short remainder if the voice was already running behind.
+    if (delay !== undefined && gap > DRIFT_LIMIT && gap <= 2 * DRIFT_LIMIT &&
+        this.recentDrift.some(d => d > DRIFT_STEADY)) {
+      buffering.tail = buffering.media - mediaAt(anchor, now + DRIFT_LIMIT - delay);
+    } else if (behind > DRIFT_LIMIT) return null;
+    return Math.min(now + gap, delay === undefined ? stopAt : now + DRIFT_LIMIT);
+  }
+
   // Stop everything scheduled, with a few milliseconds of fade instead of a click.
   stopAll({ keepClock = false, buffering = false } = {}) {
-    this.buffering?.cancel?.();
-    this.buffering = buffering && IN_FIREFOX && (this.anchor || this.buffering) && !this.video.paused && !this.video.seeking
-      ? { media: this.video.currentTime } : null;
+    const wait = this.buffering;
+    wait?.cancel?.();
+    this.buffering = null;
+    if (buffering && IN_FIREFOX && (this.anchor || wait) && !this.video.paused && !this.video.seeking) {
+      const media = this.video.currentTime;
+      this.buffering = { media, tail: wait?.media === media ? wait.tail : 0 };
+    }
     if (this.sources.size) {
       this.trace({ e: "stop", n: this.sources.size });
       const bus = this.bus;
@@ -466,14 +490,8 @@ export class Session {
       if (busCtx.state !== "closed") {
         const now = busCtx.currentTime;
         let stopAt = now + 8 * FADE_SECONDS;
-        // The next chunk already has its own start time. Only the
-        // first one can still be behind by the measured delay.
-        const behind = this.buffering && this.anchor?.rate === 1 && this.anchor.context === busCtx
-          ? contextAt(this.anchor, this.buffering.media) - now : 0;
-        if (behind > FADE_SECONDS && behind <= DRIFT_LIMIT && now - (this.anchor.started ?? this.anchor.ctx) >= SCHEDULE_LEAD + FADE_IN_SECONDS) {
-          const delay = chunkIndex(this.buffering.media) === this.anchor.startChunk ? this.anchor.startDelay : 0;
-          // Only a measured late start can extend the fade, never past the sync limit.
-          const end = delay ? Math.min(now + behind + delay, now + DRIFT_LIMIT) : Math.min(now + behind, stopAt);
+        const end = this.bufferingEnd(busCtx, now, stopAt);
+        if (end !== null) {
           stopAt = Math.max(stopAt, end);
           bus.gain.setValueAtTime(1, end - FADE_SECONDS);
           bus.gain.linearRampToValueAtTime(0, end);
@@ -531,7 +549,8 @@ export class Session {
       meter.getFloatTimeDomainData(samples);
       if (samples[0] !== 0) return; // the meter may have lost the start
       const first = samples.find(value => value > 0);
-      if (first && DRIFT_LIMIT - first >= 1 / context.sampleRate) anchor.startDelay = DRIFT_LIMIT - first;
+      // A measured zero is different from an incomplete recording.
+      if (first) anchor.startDelay = Math.max(0, DRIFT_LIMIT - first);
     };
     marker.start(when);
     marker.stop(when + DRIFT_LIMIT);
@@ -580,26 +599,30 @@ export class Session {
     // the word at the frozen position. A later frame uses the live clock.
     const resume = wait && video.playbackRate === 1 && video.currentTime >= wait.media &&
       video.currentTime - wait.media <= DRIFT_STEADY;
-    const media = resume ? wait.media : video.currentTime;
+    // Start a retained tail immediately. Allow for any movement since
+    // the stop and leave room for the audio device to start.
+    const tail = resume && wait.tail
+      ? Math.min(wait.tail, DRIFT_LIMIT - SCHEDULE_LEAD - (video.currentTime - wait.media)) : 0;
+    const media = resume ? wait.media - tail : video.currentTime;
     const ctx = this.graph.ctx;
-    this.anchor = { context: ctx, ctx: ctx.currentTime + (resume ? SCHEDULE_LEAD : 0), media, rate: video.playbackRate };
+    this.anchor = { context: ctx, ctx: ctx.currentTime + (resume && !tail ? SCHEDULE_LEAD : 0), media, rate: video.playbackRate };
     const k = chunkIndex(media);
     // Inside a crossfade the previous chunk's tail is still audible.
-    for (let i = chunkIndex(Math.max(0, media - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i);
+    for (let i = chunkIndex(Math.max(0, media - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i, tail > 0);
     if (resume && this.sources.has(chunkIndex(media))) this.measureStart(this.anchor);
   }
 
-  schedule(k) {
+  schedule(k, immediate = false) {
     const chunk = this.chunks.get(k);
     if (!chunk?.buffer || this.unchecked.has(k) || this.sources.has(k) || !this.anchor || this.anchor.context !== this.graph.ctx) return;
     // Only chunks around the playhead; later ones are scheduled as playback nears them.
-    const time = this.video.currentTime;
+    const time = immediate ? this.anchor.media : this.video.currentTime;
     if (k < chunkIndex(Math.max(0, time - OVERLAP_SECONDS)) || k > chunkIndex(time) + 2) return;
     const { rate, correction } = this.anchor;
     // Like the page's own audio, keep the voice's pitch when sped up or slowed down.
     const stretched = rate !== 1 && this.video.preservesPitch !== false;
     const ctx = this.graph.ctx;
-    const now = ctx.currentTime + SCHEDULE_LEAD;
+    const now = ctx.currentTime + (immediate ? 0 : SCHEDULE_LEAD);
     // Before validFrom the chunk holds no captured audio: it starts there.
     const start = Math.max(chunk.validFrom, chunkStart(k));
     let when = contextAt(this.anchor, start);
