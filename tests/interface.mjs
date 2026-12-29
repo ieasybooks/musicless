@@ -108,6 +108,19 @@ try {
     return { attachedBefore: before.attached, statusAfter: after.status, failureAfter: after.failure ?? null };
   }));
 
+  await step("Back leaves a different video in the original document alone", () => fromVideo(async (page, welcome) => {
+    await page.evaluate(() => {
+      history.pushState({}, "", "/watch?v=second");
+      window.samePlayer = document.querySelector("video");
+    });
+    await welcome.click("#accept");
+    await welcome.waitForSelector("#back", { visible: true });
+    await back(welcome);
+    await sleep(800);
+    assert(await page.evaluate(() => window.samePlayer === document.querySelector("video")));
+    return { samePlayer: true };
+  }));
+
   for (const hostname of ["localhost", "127.0.0.1"]) {
     await step(`Back leaves a replacement document on ${hostname} untouched`, () => fromVideo(async (page, welcome) => {
       await page.evaluate(() => window.addEventListener("pageshow", event => { window.restoredFromCache = event.persisted; }));
@@ -688,6 +701,25 @@ try {
         await popup.setViewport({ width: 720, height: 600 });
         await gotoExtensionPage(popup, localized.extensionId, "welcome.html");
         await popup.waitForSelector("#setup:not(.off)");
+        const failConsentOnce = async (name) => {
+          await popup.evaluate(() => {
+            const sync = chrome.storage.sync;
+            const save = sync.set;
+            sync.set = async () => {
+              sync.set = save;
+              throw new Error("storage unavailable");
+            };
+          });
+          await popup.click("#accept");
+          await popup.waitForSelector("#consentError", { visible: true, timeout: 3000 });
+          assert(await popup.evaluate(() => {
+            const error = document.getElementById("consentError");
+            return error.textContent === chrome.i18n.getMessage("popup_save_error") &&
+              document.documentElement.scrollWidth <= innerWidth;
+          }));
+          await popup.screenshot({ path: join(WORK, `${lang}-${name}-consent-error.png`) });
+        };
+        await failConsentOnce("welcome");
         assert.equal(await popup.$eval("#privacy", link => link.href), privacyUrl);
         await popup.evaluate(() => document.fonts.ready);
         assert(await popup.$eval("#setup h1", el => el.offsetHeight === parseFloat(getComputedStyle(el).lineHeight)),
@@ -700,6 +732,7 @@ try {
         const expectedAccept = await popup.evaluate(() => chrome.i18n.getMessage("consent_accept"));
         assert.equal(expectedAccept, lang === "ar" ? "تفعيل «بلا موسيقى»" : "Turn on Musicless");
         assert.equal(await popup.$eval("#accept", el => el.textContent), expectedAccept);
+        await failConsentOnce("popup");
         await popup.click("#accept");
         await popup.waitForSelector("#settings:not([hidden])");
         assert(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "settings fit a narrow phone");

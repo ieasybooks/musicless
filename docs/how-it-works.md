@@ -195,13 +195,15 @@ same words and the same button). Until then Musicless reads no audio: capture
 keeps only format headers, no session routes or separates anything, and the
 button on the player ("Turn on Musicless", the note with a small dot) opens the
 first-run page. Opened that way, the page ends with **Back to the video**: the
-background script kept the tab, frame and document that asked. The video reloads
-where it was (on iPhone, YouTube empties the video of a tab that is left, so where
-it was when its button was tapped), including when muted, only if the original
-document is still active in that frame; then the page focuses that tab and
-closes. If the tab has navigated elsewhere, the new page is not reloaded. If the
+background script kept the tab, frame and document that asked. Only that document
+remembers the requesting player, video and position. If the same video is still
+visible, it reloads at its current position, including a rewind to zero. If iPhone
+emptied the player, it uses the position at setup instead. The page focuses that
+tab and closes. If the tab has navigated elsewhere, the new page is not reloaded. If the
 tab is gone, the first-run page stays and offers **Open YouTube**.
 Neither focusing the tab nor messaging that document needs an extra permission.
+If saving consent fails, setup and the popup show an error and allow a retry.
+Once consent is saved, retrying Safari's site permission skips that write.
 A video whose audio went by before Musicless was turned on is not
 shown as a failure: its dialog says "Musicless is on" and offers **Reload page**.
 

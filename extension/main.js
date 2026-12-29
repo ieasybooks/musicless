@@ -61,11 +61,11 @@ function anchor(controller) {
   const { video, session } = controller;
   const host = pickHost(video);
   if (!host) {
-    if (session.failure && hasBox(video)) (controller.button ??= new Button(video, session)).float();
+    if (session.failure && hasBox(video)) (controller.button ??= new Button(video, session, openWelcome)).float();
     else controller.button?.hide();
     return;
   }
-  controller.button ??= new Button(video, session);
+  controller.button ??= new Button(video, session, openWelcome);
   // The host can lose its positioning around fullscreen and navigation, which
   // would let the button escape to a window-sized ancestor.
   if (getComputedStyle(host).position === "static") host.style.position = "relative";
@@ -95,6 +95,7 @@ function forget(video) {
   const controller = controllers.get(video);
   if (!controller) return;
   controllers.delete(video);
+  if (setupTarget?.video === video) setupTarget = null;
   controller.session.dispose();
   controller.button?.destroy();
 }
@@ -232,16 +233,37 @@ function applyConsent() {
 
 onSettingsChanged(applyConsent);
 
-// "Back to the video" targets the document that opened setup. Reload its visible
-// video where it is now, even if muted audio has not reported a missed capture.
-// YouTube on iPhone empties the video of a tab that is left, so its clock is
-// back at 0: then where it was when its button opened setup.
+// YouTube can reuse a document and player for another video. Keep the last
+// setup request in this document alone. Shorts and embeds use the path.
+let setupTarget = null;
+function videoPage() {
+  const url = new URL(location.href);
+  return url.pathname === "/watch" ? `/watch?v=${url.searchParams.get("v")}` : url.pathname;
+}
+
+function openWelcome(video) {
+  setupTarget = { video, page: videoPage(), time: video.currentTime };
+  try {
+    chrome.runtime.sendMessage({ type: "open-welcome" }).catch(() => {});
+  } catch {
+    // The extension was updated or removed under this page.
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "reload") return;
-  const current = [...controllers.values()].find(({ video }) => hasBox(video));
+  const target = setupTarget;
+  const matches = () => target && target === setupTarget && target.page === videoPage() && hasBox(target.video);
   // Queue the reload so its acknowledgment arrives before navigation cuts it off.
-  if (current) setTimeout(() => reloadPage(current.video.currentTime || current.button?.leftAt));
-  sendResponse(!!current);
+  const reload = !!matches();
+  if (reload) setTimeout(() => {
+    if (!matches()) return;
+    const { video, time } = target;
+    // iPhone may have emptied the hidden player. A real rewind to zero wins.
+    const emptied = !video.src && !Number.isFinite(video.duration);
+    reloadPage(emptied ? time : video.currentTime);
+  });
+  sendResponse(reload);
 });
 
 loadSettings().finally(() => {

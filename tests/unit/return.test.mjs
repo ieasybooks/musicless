@@ -3,29 +3,29 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { flush, load, plain } from "./sandbox.mjs";
 
-function returning(videos) {
+function returning(videos, { beforeBack, requester = videos.at(-1) } = {}) {
   const events = [], scheduled = [];
-  const { reloadPage } = load("navigation.js", {
-    URL,
-    location: {
-      hostname: "www.youtube.com", pathname: "/watch", href: "https://www.youtube.com/watch?v=test",
-      replace: (url) => events.push(["navigate", url]), reload: () => events.push(["reload"]),
-    },
-  });
+  const location = {
+    hostname: "www.youtube.com", pathname: "/watch", href: "https://www.youtube.com/watch?v=test",
+    replace: (url) => events.push(["navigate", url]), reload: () => events.push(["reload"]),
+  };
+  const { reloadPage } = load("navigation.js", { URL, location });
   let receive;
-  const { controllers } = load("main.js", {
-    CaptureBus: class {}, Engine: class {}, reloadPage, onSettingsChanged() {},
+  const { controllers, openWelcome } = load("main.js", {
+    CaptureBus: class {}, Engine: class {}, reloadPage, URL, location, onSettingsChanged() {},
     loadSettings: () => ({ finally() {} }), // do not start DOM scanning or the playback timers
-    chrome: { runtime: { onMessage: { addListener: (handler) => { receive = handler; } } } },
+    chrome: { runtime: { sendMessage: async () => {}, onMessage: { addListener: (handler) => { receive = handler; } } } },
     setTimeout: (fn) => scheduled.push(fn),
-  }, { expose: ["controllers"] });
-  for (const video of videos) controllers.set(video, { video, session: { failure: null, attached: false }, button: { leftAt: 42.3 } });
+  }, { expose: ["controllers", "openWelcome"] });
+  for (const video of videos) controllers.set(video, { video });
+  if (requester) openWelcome(requester);
+  beforeBack?.(location);
   receive({ type: "reload" }, {}, (reply) => events.push(["reply", reply]));
-  return { events, scheduled };
+  return { events, scheduled, location };
 }
 
 const video = (visible = true, currentTime = 75.6) => ({
-  currentTime, muted: true,
+  currentTime, muted: true, duration: 200, src: "blob:video", currentSrc: "blob:video",
   getBoundingClientRect: () => ({ width: visible ? 640 : 0, height: visible ? 360 : 0 }),
 });
 
@@ -38,9 +38,41 @@ test("returning queues a position-preserving reload before missed capture is dis
 });
 
 test("returning to a video that YouTube emptied in its hidden tab reloads where it was when setup opened", () => {
-  const { events, scheduled } = returning([video(true, 0)]);
+  const player = video(true, 42.3);
+  const { events, scheduled } = returning([player], {
+    beforeBack: () => Object.assign(player, { currentTime: 0, src: "", duration: NaN }),
+  });
   scheduled[0]();
   assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=42s"]);
+});
+
+test("Back follows the requesting player, even with another visible video", () => {
+  const { events, scheduled } = returning([video(), video(true, 12.6)]);
+  scheduled[0]();
+  assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=12s"]);
+  const hidden = returning([video(), video(false)]);
+  assert.deepEqual(hidden.events, [["reply", false]]);
+});
+
+test("a rewind to zero wins over the old setup position and URL time", () => {
+  const player = video();
+  const { events, scheduled } = returning([player], { beforeBack(location) {
+    location.href += "&t=35s";
+    player.currentTime = 0;
+  } });
+  scheduled[0]();
+  assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test"]);
+});
+
+test("Back never reloads a new watch video in the same document, even after acknowledging", () => {
+  const navigate = location => { location.href = "https://www.youtube.com/watch?v=second"; };
+  const early = returning([video()], { beforeBack: navigate });
+  assert.deepEqual(early.events, [["reply", false]]);
+  assert.equal(early.scheduled.length, 0);
+  const late = returning([video()]);
+  navigate(late.location);
+  late.scheduled[0]();
+  assert.deepEqual(late.events, [["reply", true]]);
 });
 
 test("returning ignores hidden players and does not claim a reload when no visible video remains", () => {
@@ -91,7 +123,7 @@ async function fromVideo(base, { read, getTab } = {}) {
     document,
     localizePage() {}, localizeWithGlyph() {}, t: (k) => k,
     IN_SAFARI: base.startsWith("safari-web-extension:"),
-    hasSiteAccess: async () => true, requestSiteAccess: async () => true, onSiteAccessChanged() {},
+    hasSiteAccess: async () => true, onAccept: fn => { handlers.accept = () => fn(true); }, onSiteAccessChanged() {},
     loadSettings: async () => ({ consented: false, autoStart: true }),
     onSettingsChanged() {},
     chrome: {

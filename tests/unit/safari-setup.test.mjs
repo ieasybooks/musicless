@@ -208,11 +208,11 @@ test("an install opens the welcome page once: by itself, and in Safari by the nu
 });
 
 // The welcome page or the popup with stand-in elements; `granted` is Safari's answer.
-function page(file, { granted, consented = false }) {
+function page(file, { granted, consented = false, failSave = false }) {
   const handlers = {}, elements = new Map(), stored = {}, tabCalls = [], rootClasses = [];
   const safariTexts = ["safari_setup_step", "safari_setup_heading"].map((key) => ({ dataset: { i18nSafari: key }, hidden: true, textContent: "" }));
   const el = (id) => ({
-    id, hidden: id === "accessDenied" || id === "accessHint", textContent: "", href: "https://www.youtube.com/", checked: true,
+    id, hidden: ["accessDenied", "accessHint", "consentError"].includes(id), textContent: "", href: "https://www.youtube.com/", checked: true,
     classList: { toggle() {} }, removeAttribute() {}, setAttribute() {}, focus() {},
     addEventListener(type, fn) { if (type === "click") handlers[id] = fn; },
   });
@@ -222,23 +222,58 @@ function page(file, { granted, consented = false }) {
     querySelector: () => el("q"),
     querySelectorAll: (selector) => (selector === "[data-i18n-safari]" ? safariTexts : []),
   };
-  load(file, {
+  const settings = { consented, autoStart: true };
+  const calls = [];
+  const globals = {
     document, window: { addEventListener() {} },
     localizePage() {}, localizeWithGlyph() {}, t: (k) => k,
-    loadSettings: async () => ({ consented, autoStart: true }), onSettingsChanged() {},
-    IN_SAFARI: true, hasSiteAccess: async () => false, onSiteAccessChanged() {},
-    requestSiteAccess: async () => granted,
+    settings, loadSettings: async () => settings, onSettingsChanged() {},
     chrome: {
       runtime: { getURL: (f) => SAFARI + f, getManifest: () => manifest },
+      permissions: {
+        request: async () => { calls.push("prompt"); return granted; },
+        contains: async () => calls.includes("prompt") && granted,
+      },
       storage: {
-        sync: { set: async (values) => Object.assign(stored, values) },
+        sync: { set: async (values) => {
+          calls.push("save");
+          if (failSave) { failSave = false; throw new Error("quota exceeded"); }
+          Object.assign(stored, values);
+          Object.assign(settings, values);
+        } },
         session: { get: async () => ({}), remove() {} },
         onChanged: { addListener() {} },
       },
       tabs: { update: async (...args) => { tabCalls.push(["update", ...plain(args)]); } },
     },
+  };
+  load(file, { ...globals, ...load("site-access.js", globals) });
+  return { handlers, elements, stored, tabCalls, rootClasses, safariTexts, calls };
+}
+
+for (const file of ["welcome.js", "popup.js"]) {
+  test(`${file} explains a failed consent save and allows a retry`, async () => {
+    const { handlers, elements, stored, calls } = page(file, { granted: true, failSave: true });
+    await flush();
+    const first = handlers.accept();
+    assert.equal(calls[0], "prompt", "request site access during the click");
+    await first;
+    assert.deepEqual(stored, {});
+    assert.equal(elements.get("consentError").hidden, false);
+    assert.equal(elements.get("accessDenied")?.hidden ?? true, true);
+    if (file === "popup.js") assert.equal(elements.get("settings").hidden, true);
+    await handlers.accept();
+    assert.equal(stored.consented, true);
+    assert.equal(elements.get("consentError").hidden, true);
+    if (file === "popup.js") assert.equal(elements.get("settings").hidden, false);
   });
-  return { handlers, elements, stored, tabCalls, rootClasses, safariTexts };
+
+  test(`${file} does not save consent again when only site access is missing`, async () => {
+    const { handlers, calls } = page(file, { granted: true, consented: true });
+    await flush();
+    await handlers.accept();
+    assert.deepEqual(calls, ["prompt"]);
+  });
 }
 
 test("in Safari the welcome page takes the companion app's look and words itself as setup's second step", () => {

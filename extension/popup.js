@@ -1,7 +1,7 @@
 // Toolbar popup: one-time consent, then the default for every video the user opens.
 import { localizePage, localizeWithGlyph, t } from "./i18n.js";
 import { loadSettings, onSettingsChanged } from "./settings.js";
-import { hasSiteAccess, requestSiteAccess } from "./site-access.js";
+import { hasSiteAccess, onAccept } from "./site-access.js";
 
 const $ = (id) => document.getElementById(id);
 localizePage();
@@ -39,10 +39,8 @@ function render(stored, access) {
   $("accessHint").hidden = access;
 }
 Promise.all([loadSettings(), hasSiteAccess()]).then(([stored, access]) => render(stored, access));
-$("accept").addEventListener("click", async () => {
-  const allowed = requestSiteAccess(); // first: Safari only prompts during the click
-  await chrome.storage.sync.set({ consented: true });
-  if (!await allowed) {
+onAccept((allowed) => {
+  if (!allowed) {
     $("accessHint").hidden = true;
     $("accessDenied").hidden = false;
     return;

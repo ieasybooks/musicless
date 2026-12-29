@@ -95,7 +95,7 @@ test("a failed popup save restores the saved switch and hint, then lets the user
   load("popup.js", {
     document: { documentElement: { lang: "en" }, getElementById: el, querySelector: el },
     localizePage() {}, localizeWithGlyph(node, key) { node.key = key; }, t: key => key,
-    hasSiteAccess: async () => true,
+    hasSiteAccess: async () => true, onAccept() {},
     loadSettings: async () => ({ consented: true, autoStart: true }),
     onSettingsChanged: fn => { changed = fn; },
     chrome: { storage: { sync: { set: ({ autoStart }) => new Promise((resolve, reject) => {

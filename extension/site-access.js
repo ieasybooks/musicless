@@ -3,6 +3,8 @@
 // therefore also asks for YouTube: one Safari prompt covers every YouTube site,
 // so nobody has to allow each one in Settings. Other browsers grant the sites
 // on install and are not asked again.
+import { settings } from "./settings.js";
+
 export const IN_SAFARI = chrome.runtime.getURL("").startsWith("safari-web-extension:");
 
 // The sites the content scripts run on (manifest.json).
@@ -20,6 +22,30 @@ export async function requestSiteAccess() {
   if (!IN_SAFARI) return true;
   await chrome.permissions.request({ origins: SITES }).catch(() => {});
   return hasSiteAccess();
+}
+
+// Setup and the popup use the same button. Consent survives a denied Safari
+// prompt, so retrying just the permission never needs another storage write.
+export function onAccept(complete) {
+  const button = document.getElementById("accept");
+  const error = document.getElementById("consentError");
+  button.addEventListener("click", async () => {
+    if (button.ariaDisabled === "true") return;
+    const allowed = requestSiteAccess(); // still inside the click
+    button.ariaDisabled = "true";
+    error.hidden = true;
+    let access;
+    try {
+      if (!settings.consented) await chrome.storage.sync.set({ consented: true });
+      access = await allowed;
+    } catch {
+      error.hidden = false;
+      return;
+    } finally {
+      button.ariaDisabled = "false";
+    }
+    complete(access);
+  });
 }
 
 // Calls back when the user allows or removes a site, here or in Safari Settings.

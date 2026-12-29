@@ -2,7 +2,7 @@
 // then what to expect, where the control is, and the one thing left to do.
 import { localizePage, localizeWithGlyph, t } from "./i18n.js";
 import { loadSettings, onSettingsChanged } from "./settings.js";
-import { IN_SAFARI, hasSiteAccess, onSiteAccessChanged, requestSiteAccess } from "./site-access.js";
+import { IN_SAFARI, hasSiteAccess, onAccept, onSiteAccessChanged } from "./site-access.js";
 
 const $ = (id) => document.getElementById(id);
 localizePage();
@@ -69,11 +69,9 @@ onSiteAccessChanged((allowed) => {
   if (allowed) denied = false;
   render();
 });
-$("accept").addEventListener("click", async () => {
-  const allowed = requestSiteAccess(); // first: Safari only prompts during the click
-  await chrome.storage.sync.set({ consented: true });
+onAccept((allowed) => {
   stored = { ...stored, consented: true };
-  access = await allowed;
+  access = allowed;
   denied = !access;
   render();
 });
