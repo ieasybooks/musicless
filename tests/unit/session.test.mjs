@@ -31,8 +31,9 @@ class Video extends EventTarget {
   }
 }
 
-function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, slowScripts = false, reloadsTab = true, document = { hidden: false, readyState: "loading" } } = {}) {
+function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }, StretchedPlayback = Stretched, safari = false, firefox = false, slowScripts = false, reloadsTab = true, document = { hidden: false, readyState: "loading" } } = {}) {
   let now = 1000;
+  const intervals = new Set();
   const param = () => ({ value: 1, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} });
   const started = [];
   const makeContext = () => {
@@ -47,15 +48,16 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
         };
       },
       createGain: () => ({ gain: param(), context: c, connect() {}, disconnect() {} }),
+      createConstantSource: () => ({ offset: param(), start() {}, stop() {}, connect() {}, disconnect() {} }),
       createBufferSource: () => {
         const source = {
           context: c,
-          playbackRate: { value: 1 },
+          playbackRate: { value: 1, events: [], setValueAtTime(value, when) { this.events.push([value, when]); } },
           connect(dest) {
             if (dest?.context && dest.context !== c) throw new Error("InvalidAccessError: mismatched AudioContext");
           },
           disconnect() {},
-          stop() {},
+          stop(when = 0) { this.stopped = when; },
           start: (when, offset) => started.push({ source, when, offset }),
         };
         return source;
@@ -84,7 +86,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
   };
   const env = {
     ...grid, PlaybackIntent,
-    IN_SAFARI: safari,
+    IN_SAFARI: safari, IN_FIREFOX: firefox,
     isMuted: (v) => (safari && v.dataset.musiclessUserMuted !== undefined ? v.dataset.musiclessUserMuted === "1" : v.muted),
     setOriginalAudible,
     originalGain: (g) => g?.original.gain.value ?? null,
@@ -122,8 +124,8 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
         sendMessage: async (message) => { (env.messages ??= []).push(message); return reloadsTab; },
       },
     },
-    setInterval: () => 0,
-    clearInterval() {},
+    setInterval(fn) { intervals.add(fn); return fn; },
+    clearInterval(fn) { intervals.delete(fn); },
     setTimeout: () => 0,
     location: {
       hostname: "www.youtube.com", pathname: "/watch", href: "https://www.youtube.com/watch?v=abc",
@@ -165,6 +167,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
   return {
     session, video, capture, engine, ctx, graph, env, started, reloads,
     advance(ms) { now += ms; },
+    poll() { for (const fn of [...intervals]) if (fn !== session.timer) fn(); },
   };
 }
 
@@ -431,6 +434,488 @@ test("after Retry, a late error or chunk for the earlier attachment does not rea
   assert.equal(session.chunks.size, 0);
   engine.deliver({ ...chunk(0), streamId: session.workerId });
   assert.equal(session.chunks.size, 1);
+});
+
+// Firefox can fire playing with the picture and the element's own sound
+// still frozen. Drive both independently of the Web Audio clock.
+function afterStall({ firefox = true, event = true } = {}) {
+  const sandbox = sessionSandbox({ firefox });
+  const { session, ctx, graph, video, engine, started, advance } = sandbox;
+  const meters = new Set();
+  let signal = 0;
+  ctx.createAnalyser = () => ({ fftSize: 32, getFloatTimeDomainData(samples) { samples[0] = signal; } });
+  graph.element.connect = (node) => meters.add(node);
+  graph.element.disconnect = (node) => assert.ok(meters.delete(node));
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  if (firefox) {
+    assert.equal(started.length, 0, "the hold has only just released");
+    signal = 0.1;
+    sandbox.poll();
+    signal = 0;
+  }
+  assert.equal(started.length, 1, "one voice when playback starts");
+  started.length = 0;
+  video.readyState = event ? 2 : 1;
+  if (event) video.dispatchEvent(new Event("waiting"));
+  advance(2600);
+  ctx.currentTime += 2.6;
+  session.tick();
+  video.readyState = 3;
+  video.dispatchEvent(new Event("playing"));
+  return { ...sandbox, meters, sound() { signal = 0.1; } };
+}
+
+for (const prepared of [true, false]) {
+  test(`Firefox waits for actual playback ${prepared ? "after preloading" : "when a hold releases"}`, async () => {
+    const { session, video, started, ctx, graph, engine, poll, advance } =
+      sessionSandbox({ firefox: true, video: { paused: true, currentTime: 0 } });
+    let meters = 0;
+    let sound = 0;
+    ctx.createAnalyser = () => ({ getFloatTimeDomainData(samples) { samples[0] = sound; } });
+    graph.element.connect = () => meters++;
+    graph.element.disconnect = () => meters--;
+    const deliver = () => engine.deliver({ ...chunk(0), streamId: session.workerId });
+    if (prepared) deliver();
+    await video.play();
+    if (!prepared) {
+      assert.ok(session.intent.held);
+      deliver();
+      await flush(); // the queued pause from the hold arrives after release
+    }
+    assert.equal(video.paused, false);
+    video.dispatchEvent(new Event("playing"));
+    advance(64);
+    ctx.currentTime = 0.064;
+    session.tick();
+    poll();
+    assert.equal(started.length, 0);
+    assert.equal(meters, 1);
+    sound = 0.1;
+    poll();
+    assert.equal(meters, 0);
+    assert.equal(started.length, 1);
+    assert.equal(started[0].when, ctx.currentTime + 0.01);
+    assert.equal(started[0].offset, 0, "the first audio sample is included");
+    assert.equal(graph.original.gain.value, 0);
+    video.currentTime = 0.043;
+    video.dispatchEvent(new Event("timeupdate"));
+    assert.equal(started.length, 1);
+  });
+}
+
+test("Firefox also waits after seeking into ready audio without a hold", () => {
+  const { session, video, started, ctx, meters, sound, poll, advance } = afterStall();
+  sound();
+  poll();
+  assert.equal(started.length, 1);
+  video.seeking = true;
+  video.currentTime = 4;
+  video.dispatchEvent(new Event("seeking"));
+  video.seeking = false;
+  video.dispatchEvent(new Event("seeked"));
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(session.intent.held, false);
+  assert.equal(started.length, 1, "the playhead is still stopped");
+  assert.equal(meters.size, 1, "seeked and playing share a single check");
+  advance(64);
+  ctx.currentTime += 0.064;
+  poll();
+  assert.equal(started.length, 2);
+  assert.ok(Math.abs(started[1].offset - 4) < 1e-8);
+  assert.equal(meters.size, 0);
+});
+
+test("Firefox waits for sound after buffering even across ticks, preserving the start of the voice", () => {
+  const { session, video, started, ctx, advance, meters, sound, poll } = afterStall();
+  advance(110);
+  ctx.currentTime += 0.11;
+  session.tick();
+  video.dispatchEvent(new Event("playing"));
+  poll();
+  assert.equal(started.length, 0, "no voice ahead of the frozen video");
+  assert.equal(meters.size, 1);
+  sound();
+  poll();
+  assert.equal(started.length, 1);
+  assert.ok(Math.abs(started[0].offset - video.currentTime) < 1e-8);
+  assert.equal(started[0].when, ctx.currentTime + 0.01);
+  assert.equal(meters.size, 0);
+  video.currentTime += 0.043;
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(started.length, 1, "no second start on the first video frame");
+});
+
+test("Firefox fades at the frozen playhead without extending the stop window", () => {
+  const { session, video, ctx, poll, sound, started, meters } = afterStall();
+  sound();
+  poll();
+  ctx.currentTime += 1;
+  video.currentTime += 1.032; // the picture stopped 32 ms ahead of the voice
+  const fades = [];
+  session.bus.gain.linearRampToValueAtTime = (gain, when) => fades.push([gain, when]);
+  video.readyState = 2;
+  video.dispatchEvent(new Event("waiting"));
+  assert.equal(fades.length, 1);
+  assert.equal(fades[0][0], 0);
+  assert.ok(Math.abs(fades[0][1] - ctx.currentTime - 0.032) < 1e-6);
+  assert.ok(started[0].source.stopped <= ctx.currentTime + 0.032);
+  ctx.currentTime += 3;
+  video.readyState = 3;
+  video.dispatchEvent(new Event("playing"));
+  poll();
+  assert.equal(meters.size, 0);
+  assert.equal(started.length, 2);
+  assert.ok(Math.abs(started[1].offset - video.currentTime) < 1e-8);
+});
+
+// Give the ramp the same late start observed in Firefox. Its first sample
+// has already counted down by the time the first buffer enters the graph.
+function firefoxStart(delay, { clipped = false } = {}) {
+  const run = afterStall();
+  const { ctx, started, sound, poll } = run;
+  const createMarker = ctx.createConstantSource;
+  const marker = createMarker();
+  ctx.createConstantSource = () => marker;
+  marker.start = when => { marker.when = when; };
+  marker.stop = when => { marker.until = when; };
+  const meter = ctx.createAnalyser();
+  const createAnalyser = ctx.createAnalyser;
+  ctx.createAnalyser = () => meter;
+  marker.connect = dest => assert.equal(dest, meter);
+  marker.disconnect = () => { marker.disconnected = true; };
+  meter.getFloatTimeDomainData = samples => {
+    samples[clipped ? 0 : 128] = marker.until - marker.when - delay;
+  };
+  sound();
+  poll();
+  ctx.createAnalyser = createAnalyser;
+  ctx.createConstantSource = createMarker;
+  assert.equal(marker.when, started[0].when);
+  assert.ok(Math.abs(marker.until - marker.when - 0.045) < 1e-8);
+  return { ...run, marker };
+}
+
+test("Firefox includes a late start in the fade at the first stall only", () => {
+  for (const step of ["first chunk", "later chunk", "incomplete measurement"]) {
+    const { session, video, ctx, marker } = firefoxStart(0.011333, { clipped: step === "incomplete measurement" });
+    marker.onended();
+    assert.ok(marker.disconnected);
+    const elapsed = step === "later chunk" ? 5 : 1;
+    ctx.currentTime += elapsed;
+    video.currentTime += elapsed + 0.010667;
+    let end;
+    session.bus.gain.linearRampToValueAtTime = (_, when) => { end = when; };
+    video.readyState = 2;
+    video.dispatchEvent(new Event("waiting"));
+    const expected = step === "first chunk" ? 0.032 : 0.020667;
+    assert.ok(Math.abs(end - ctx.currentTime - expected) < 1e-7, step);
+  }
+});
+
+test("only a measured late start can extend a Firefox buffering fade, within the sync limit", () => {
+  for (const delay of [0.011333, 0.022]) {
+    const { session, video, ctx, marker, started, poll } = firefoxStart(delay);
+    marker.onended();
+    ctx.currentTime += 1;
+    video.currentTime += 1.021333;
+    let end;
+    session.bus.gain.linearRampToValueAtTime = (_, when) => { end = when; };
+    video.readyState = 2;
+    video.dispatchEvent(new Event("waiting"));
+    assert.ok(Math.abs(end - ctx.currentTime - Math.min(0.031333 + delay, 0.045)) < 1e-7);
+    assert.equal(started[0].source.stopped, end);
+    ctx.currentTime += 3;
+    session.tick();
+    video.readyState = 3;
+    video.dispatchEvent(new Event("playing"));
+    poll();
+    assert.equal(started.length, 2);
+    assert.ok(Math.abs(started[1].offset - video.currentTime) < 1e-7);
+    assert.equal(started[1].when, ctx.currentTime + 0.01);
+  }
+});
+
+// A Firefox seek starts the voice 10 ms in the future. Take one clock
+// reading during playback, then freeze the video at a known offset.
+function firefoxBuffer(behind, delay, clipped = false) {
+  const run = firefoxStart(delay, { clipped });
+  const { session, video, ctx, marker } = run;
+  marker.onended();
+  ctx.currentTime += 0.25;
+  video.currentTime += 0.26;
+  session.tick();
+  ctx.currentTime += 0.75;
+  video.currentTime = session.anchor.media + (ctx.currentTime - session.anchor.ctx) + behind;
+  video.readyState = 2;
+  video.dispatchEvent(new Event("waiting"));
+  return run;
+}
+
+test("Firefox can finish 42 ms of speech with a verified on-time start", () => {
+  for (const clipped of [true, false]) {
+    const { started, ctx } = firefoxBuffer(0.042, 0, clipped);
+    const stop = started[0].source.stopped - ctx.currentTime;
+    assert.ok(Math.abs(stop - (clipped ? 0.032 : 0.042)) < 1e-7);
+  }
+});
+
+test("Firefox splits a measured 64 ms gap across a buffering stop without skipping speech", () => {
+  const { session, ctx, video, started, poll } = firefoxBuffer(0.052667, 0.011333);
+  assert.ok(Math.abs(started[0].source.stopped - ctx.currentTime - 0.045) < 1e-7);
+  video.dispatchEvent(new Event("waiting"));
+  ctx.currentTime += 3;
+  session.tick();
+  video.readyState = 3;
+  video.dispatchEvent(new Event("playing"));
+  poll();
+  assert.equal(started.length, 2);
+  assert.equal(started[1].when, ctx.currentTime);
+  assert.ok(Math.abs(started[1].offset - (video.currentTime - 0.019)) < 1e-7);
+  assert.equal(session.buffering, null);
+});
+
+test("Firefox bounds the buffering remainder and drops it after a pause, seek or later frame", () => {
+  for (const action of ["pause", "seek", "speed", "later frame", "one frame", "too far", "clipped"]) {
+    const { session, ctx, video, started, poll } = firefoxBuffer(action === "too far" ? 0.1 : 0.063, 0.022, action === "clipped");
+    assert.ok(started[0].source.stopped <= ctx.currentTime + 0.045);
+    if (action === "pause" || action === "seek") {
+      video.paused = action === "pause";
+      video.seeking = action === "seek";
+      video.dispatchEvent(new Event(video.paused ? "pause" : "seeking"));
+      assert.equal(session.buffering, null);
+      continue;
+    }
+    if (action === "later frame") video.currentTime += 0.02;
+    if (action === "one frame") video.currentTime += 0.01;
+    if (action === "speed") {
+      video.playbackRate = 1.5;
+      video.preservesPitch = false;
+    }
+    ctx.currentTime += 3;
+    video.readyState = 3;
+    video.dispatchEvent(new Event("playing"));
+    poll();
+    const lag = video.currentTime - session.anchor.media;
+    assert.ok(Math.abs(lag - (action === "one frame" ? 0.035 : 0)) < 1e-7, action);
+    assert.equal(started.length, 2);
+  }
+});
+
+test("a stale Firefox measurement cannot move the next voice", () => {
+  const { session, video, marker, poll } = firefoxStart(0.011333);
+  video.seeking = true;
+  video.dispatchEvent(new Event("seeking"));
+  video.currentTime = 4;
+  video.seeking = false;
+  video.dispatchEvent(new Event("seeked"));
+  poll();
+  marker.onended();
+  assert.ok(marker.disconnected);
+  assert.equal(session.anchor.startDelay, undefined);
+});
+
+test("Firefox never holds a fade open for a pause, a seek or a large clock error", () => {
+  for (const action of ["pause", "seek", "large drift", "still fading in"]) {
+    const { session, video, ctx, poll, sound, started } = afterStall();
+    sound();
+    poll();
+    const elapsed = action === "still fading in" ? 0.005 : 1;
+    ctx.currentTime += elapsed;
+    video.currentTime += elapsed + (action === "large drift" ? 0.1 : 0.021);
+    let fadeAt;
+    session.bus.gain.setTargetAtTime = (_, when) => { fadeAt = when; };
+    video.paused = action === "pause";
+    video.seeking = action === "seek";
+    video.dispatchEvent(new Event(video.paused ? "pause" : video.seeking ? "seeking" : "waiting"));
+    assert.equal(fadeAt, ctx.currentTime, action);
+    assert.ok(started[0].source.stopped <= ctx.currentTime + 0.032);
+  }
+});
+
+test("Firefox keeps the first samples when the clock moves by a single audio block", () => {
+  const { ctx, video, started, poll } = afterStall();
+  const frozen = video.currentTime;
+  video.currentTime += 512 / 48000;
+  poll();
+  assert.equal(started.length, 1);
+  assert.equal(started[0].when, ctx.currentTime + 0.01);
+  assert.ok(Math.abs(started[0].offset - frozen) < 1e-8);
+});
+
+test("a silent Firefox video resumes on clock movement even when timers are throttled", () => {
+  const { video, started, meters } = afterStall();
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(started.length, 0);
+  video.currentTime += 0.043;
+  video.dispatchEvent(new Event("timeupdate"));
+  assert.equal(started.length, 1);
+  assert.equal(started[0].offset, video.currentTime + 0.01);
+  assert.equal(meters.size, 0);
+});
+
+test("a Firefox stall detected by a tick also waits and resumes at the new speed", () => {
+  const { session, video, started, meters, poll } = afterStall({ event: false });
+  video.playbackRate = 1.5;
+  video.preservesPitch = false;
+  video.dispatchEvent(new Event("ratechange"));
+  assert.equal(started.length, 0);
+  video.currentTime += 0.064;
+  poll();
+  assert.equal(started.length, 1);
+  assert.equal(started[0].source.playbackRate.value, 1.5);
+  assert.equal(meters.size, 0);
+  assert.equal(session.graph.original.gain.value, 0);
+});
+
+test("Firefox cancels its post-buffer check when playback stops or stays frozen", () => {
+  for (const action of ["pause", "seeking", "emptied", "turnOff", "dispose", "frozen"]) {
+    const { session, video, started, meters, poll, sound, advance } = afterStall();
+    if (action === "frozen") {
+      advance(500);
+      poll();
+    } else if (action === "dispose" || action === "turnOff") session[action]();
+    else {
+      if (action === "pause") video.paused = true;
+      if (action === "seeking") video.seeking = true;
+      if (action === "emptied") video.src = video.currentSrc = "";
+      video.dispatchEvent(new Event(action));
+    }
+    assert.equal(meters.size, 0, action);
+    sound();
+    poll();
+    assert.equal(started.length, 0, action);
+  }
+});
+
+// Replay Firefox's stepped clock against the original voice. The last
+// reading can be 53 ms off even though the middle of the group is 32 ms.
+function firefoxDrift({ fresh = false } = {}) {
+  const run = firefoxStart(0.011333);
+  const { session, ctx, advance, video, engine, marker } = run;
+  marker.onended();
+  for (const k of [1, 2]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  // The two chunk deliveries also tick the scheduler. Use a fresh
+  // playback clock when replaying a sequence from the very first tick.
+  if (fresh) video.dispatchEvent(new Event("playing"));
+  const { ctx: start, media } = session.anchor;
+  return { ...run, tick(error) {
+    advance(250);
+    ctx.currentTime += 0.25;
+    video.currentTime = media + (ctx.currentTime - start) + error;
+    session.tick();
+  } };
+}
+
+for (const sign of [-1, 1]) {
+  test(`Firefox corrects steady drift without a ${sign < 0 ? "repeat" : "skip"} on the last noisy reading`, () => {
+    const { session, started, tick, video } = firefoxDrift();
+    const voice = session.sources.get(0);
+    const next = session.sources.get(1);
+    for (const blocks of [2, 3, 3, 4, 2, 3, 4, 5]) tick(sign * blocks * 512 / 48000);
+    assert.equal(session.sources.get(0), voice, "keep the current word playing");
+    const [[speed, from], [normal, end]] = voice.playbackRate.events;
+    assert.equal(normal, 1);
+    assert.ok(Math.abs(speed - 1) <= 0.0045);
+    assert.ok(Math.abs((speed - 1) * (end - from) - sign * 0.032) < 1e-7);
+    assert.ok(next.stopped < end, "the next chunk was scheduled on the old clock");
+    const upcoming = started.find(item => item.source === session.sources.get(1));
+    const position = video.currentTime - sign * 5 * 512 / 48000;
+    assert.ok(Math.abs(position + (upcoming.when - from) * speed - grid.chunkStart(1)) < 1e-7);
+    assert.equal(upcoming.source.playbackRate.value, speed);
+    assert.deepEqual(upcoming.source.playbackRate.events, [[1, end]]);
+    for (let i = 0; i < 42; i++) tick(sign * 0.032);
+    assert.ok(Math.abs(session.recentDrift.at(-1)) < 1e-7);
+    assert.equal(session.sources.get(1), upcoming.source);
+    assert.equal(video.playbackRate, 1);
+  });
+}
+
+test("Firefox keeps the same voice through paired clock spikes during a small correction", () => {
+  for (const sign of [-1, 1]) {
+    const { session, tick } = firefoxDrift({ fresh: true });
+    const voice = session.sources.get(0);
+    // Recorded Firefox playhead errors, in blocks. The first pair is
+    // 53 and 64 ms, but the middle reading is only 43 ms.
+    const block = sign * 512 / 48000;
+    for (const n of [4, 5, 2, 3, 4, 5, 6, 6, 3, 3, 4, 4, 5, 5, 6]) tick(n * block);
+    assert.equal(session.sources.get(0), voice);
+    assert.equal(voice.playbackRate.events.length, 2, "one correction only");
+    const [[speed, start], [normal, end]] = voice.playbackRate.events;
+    assert.equal(normal, 1);
+    assert.ok(Math.abs((speed - 1) * (end - start) - 4 * block) < 1e-7);
+  }
+});
+
+test("Firefox restarts for a sudden jump or sustained errors outside the sync limit", () => {
+  for (const errors of [[80, 80], [22, 24, 22, 80, 80], [32, 32, 32, 53, 64, 64, 64]]) {
+    const { session, tick } = firefoxDrift({ fresh: true });
+    const voice = session.sources.get(0);
+    for (const ms of errors) tick(ms / 1000);
+    assert.notEqual(session.sources.get(0), voice);
+    assert.equal(session.anchor.correction, undefined);
+  }
+});
+
+test("Firefox keeps the buffering fade on the corrected clock and only counts a late start once", () => {
+  for (const laterChunk of [false, true]) {
+    const { session, video, ctx, tick } = firefoxDrift();
+    for (let i = 0; i < 8; i++) tick(0.025);
+    const elapsed = laterChunk ? 3 : 0.5;
+    ctx.currentTime += elapsed;
+    video.currentTime += elapsed * 1.0025;
+    let end;
+    session.bus.gain.linearRampToValueAtTime = (_, when) => { end = when; };
+    video.dispatchEvent(new Event("waiting"));
+    const delay = laterChunk ? 0 : 0.011333;
+    assert.ok(Math.abs(end - ctx.currentTime - (0.025 / 1.0025 + delay)) < 1e-7);
+  }
+});
+
+test("Firefox still restarts for two large errors on the same clock, including during a correction", () => {
+  for (const correcting of [false, true]) {
+    const { session, video, tick } = firefoxDrift();
+    if (correcting) {
+      for (let i = 0; i < 8; i++) tick(0.025);
+    } else {
+      tick(0.08);
+      video.dispatchEvent(new Event("playing"));
+    }
+    const voice = session.sources.get(0);
+    const error = correcting ? 0.08 : 0;
+    tick(error);
+    assert.equal(session.sources.get(0), voice, "count only strikes since the last start");
+    tick(error);
+    assert.notEqual(session.sources.get(0), voice);
+    assert.equal(session.anchor.media, video.currentTime);
+    assert.equal(session.anchor.correction, undefined);
+  }
+});
+
+test("Firefox leaves alternating clock noise alone and keeps the selected playback speed", () => {
+  const { session, video, ctx, advance, tick } = firefoxDrift();
+  const voice = session.sources.get(0);
+  for (const reading of [-0.02, 0.02, -0.04, 0.04, -0.053, 0, -0.02, -0.03]) tick(reading);
+  assert.equal(session.sources.get(0), voice);
+  assert.deepEqual(voice.playbackRate.events, []);
+  video.playbackRate = 1.5;
+  video.preservesPitch = false;
+  video.dispatchEvent(new Event("ratechange"));
+  const fast = session.sources.get(0);
+  const { ctx: from, media } = session.anchor;
+  for (let i = 0; i < 8; i++) {
+    advance(100);
+    ctx.currentTime += 0.1;
+    video.currentTime = media + (ctx.currentTime - from) * 1.5 + 0.02;
+    session.tick();
+  }
+  assert.notEqual(session.sources.get(0), fast);
+  assert.equal(session.sources.get(0).playbackRate.value, 1.5);
+});
+
+test("other browsers still start the voice on playing after a stall", () => {
+  const { started, meters } = afterStall({ firefox: false });
+  assert.equal(meters.size, 0);
+  assert.equal(started.length, 1);
 });
 
 // A speed change at the playhead.

@@ -11,7 +11,7 @@
 // Until the user turns Musicless on (settings.consented), a session only shows
 // "setup": it reads no audio and leaves the video alone.
 
-import { IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
+import { IN_FIREFOX, IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
 import { chunkIndex, chunkStart, OVERLAP_SAMPLES, RATE } from "./grid.js";
 import { createFailure } from "./failures.js";
 import { reloadPage } from "./navigation.js";
@@ -24,13 +24,16 @@ import { StretchedPlayback } from "./stretch.js";
 const AHEAD = 4;
 const BEHIND = 4;
 const TICK_MS = 250;
-const DRIFT_LIMIT = 0.045; // re-anchor at once beyond this
-const DRIFT_STEADY = 0.015; // or when every reading of the last 2 s is this far off the same way
+const DRIFT_LIMIT = 0.045; // correct after two consecutive readings beyond this
+const DRIFT_STEADY = 0.015; // correct a persistent smaller offset too
 const DRIFT_SAMPLES = 8;
+const CORRECTION_SECONDS = 10; // at most 45 ms over 10 s, or 0.45% at normal speed
 const HOLD_LIMIT_MS = 30000;
 const GUARDED_MS = 4000; // Safari: still no audio this long into a hold, check for Enhanced Security mode
 const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not come: offer the button
 const UNKNOWN_SOURCE_MS = 2000;
+const FADE_IN_SECONDS = 0.01;
+const SCHEDULE_LEAD = 0.010; // seconds of headroom when starting a voice
 const STALL_MS = 400; // playing, but the clock has not moved for this long
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
 const MAX_AUDIO_RESTARTS = 2; // fail closed if restarted contexts stay frozen
@@ -76,6 +79,18 @@ function sourceOf(video) {
   return objectNames.get(video.srcObject);
 }
 
+// During a small sync correction the anchor is the point where we return
+// to normal speed. On each side the two clocks are related by a fixed rate.
+function mediaAt(anchor, time) {
+  const rate = anchor.correction && time < anchor.ctx ? anchor.correction : anchor.rate;
+  return anchor.media + (time - anchor.ctx) * rate;
+}
+
+function contextAt(anchor, media) {
+  const rate = anchor.correction && media < anchor.media ? anchor.correction : anchor.rate;
+  return anchor.ctx + (media - anchor.media) / rate;
+}
+
 export class Session {
   constructor(video, { capture, engine, settings, onChange = () => {} }) {
     this.video = video;
@@ -93,6 +108,7 @@ export class Session {
     this.sources = new Map(); // k -> AudioBufferSourceNode, or a StretchedPlayback (stretch.js)
     this.requested = null; // the last request sent to the worker
     this.anchor = null;
+    this.buffering = null; // Firefox: wait for media to move from this position
     this.sourceUrl = null;
     this.streamId = null; // the captured stream
     this.workerId = null; // the worker's copy of it, while attached
@@ -113,7 +129,10 @@ export class Session {
     this.stats = { holds: 0, resyncs: 0, made: 0, timings: [], drift: [], firstAudioMs: null };
     this.events = [];
     this.disposed = false;
-    this.intent = new PlaybackIntent(video, () => this.tick());
+    this.intent = new PlaybackIntent(video, (playing) => {
+      if (playing) this.preparePlayback();
+      this.tick();
+    });
 
     this.listeners = [];
     const on = (type, handler) => {
@@ -125,17 +144,24 @@ export class Session {
       this.requested = null; // the current chunk is needed from the new position
       this.wake();
     });
-    on("seeked", () => this.resync());
+    on("seeked", () => {
+      this.preparePlayback();
+      this.resync();
+    });
     on("playing", () => this.resync());
     on("play", () => {
       resumeAudio();
       this.wake();
     });
-    on("pause", () => this.stopAll());
+    on("pause", () => {
+      // A pause queued by our hold can arrive after playback resumed.
+      if (video.paused || !this.buffering) this.stopAll();
+    });
     on("ratechange", () => this.resync());
-    on("waiting", () => this.stopAll()); // the video is buffering: its clock stops
+    on("waiting", () => this.stopAll({ buffering: true })); // the video is buffering: its clock stops
     on("timeupdate", () => {
       if (video.currentTime !== this.lastClock) this.noteClock();
+      if (this.buffering && video.readyState >= 3 && video.currentTime !== this.buffering.media) this.resync();
     });
     on("volumechange", () => {
       this.applyVolume();
@@ -428,18 +454,53 @@ export class Session {
     if (this.events.length > 120) this.events.shift();
   }
 
+  // Firefox can freeze the picture before the voice finishes the word.
+  // Only the first chunk can still be late by the measured start delay.
+  bufferingEnd(context, now, stopAt) {
+    const { anchor, buffering } = this;
+    if (!buffering || anchor?.rate !== 1 || anchor.context !== context) return null;
+    const behind = contextAt(anchor, buffering.media) - now;
+    const delay = chunkIndex(buffering.media) === anchor.startChunk ? anchor.startDelay : undefined;
+    if (behind <= FADE_SECONDS ||
+        now - (anchor.started ?? anchor.ctx) < SCHEDULE_LEAD + FADE_IN_SECONDS) return null;
+
+    const gap = behind + (delay ?? 0);
+    // A single jump at the stop is not evidence of missing speech. Only
+    // keep a short remainder if the voice was already running behind.
+    if (delay !== undefined && gap > DRIFT_LIMIT && gap <= 2 * DRIFT_LIMIT &&
+        this.recentDrift.some(d => d > DRIFT_STEADY)) {
+      buffering.tail = buffering.media - mediaAt(anchor, now + DRIFT_LIMIT - delay);
+    } else if (behind > DRIFT_LIMIT) return null;
+    return Math.min(now + gap, delay === undefined ? stopAt : now + DRIFT_LIMIT);
+  }
+
   // Stop everything scheduled, with a few milliseconds of fade instead of a click.
-  stopAll({ keepClock = false } = {}) {
+  stopAll({ keepClock = false, buffering = false } = {}) {
+    const wait = this.buffering;
+    wait?.cancel?.();
+    this.buffering = null;
+    if (buffering && IN_FIREFOX && (this.anchor || wait) && !this.video.paused && !this.video.seeking) {
+      const media = this.video.currentTime;
+      this.buffering = { media, tail: wait?.media === media ? wait.tail : 0 };
+    }
     if (this.sources.size) {
       this.trace({ e: "stop", n: this.sources.size });
       const bus = this.bus;
       const busCtx = bus.context;
       if (busCtx.state !== "closed") {
         const now = busCtx.currentTime;
-        bus.gain.setTargetAtTime(0, now, FADE_SECONDS);
+        let stopAt = now + 8 * FADE_SECONDS;
+        const end = this.bufferingEnd(busCtx, now, stopAt);
+        if (end !== null) {
+          stopAt = Math.max(stopAt, end);
+          bus.gain.setValueAtTime(1, end - FADE_SECONDS);
+          bus.gain.linearRampToValueAtTime(0, end);
+        } else {
+          bus.gain.setTargetAtTime(0, now, FADE_SECONDS);
+        }
         for (const source of this.sources.values()) {
           try {
-            source.stop(now + 8 * FADE_SECONDS);
+            source.stop(stopAt);
           } catch {
             // already stopped
           }
@@ -459,37 +520,115 @@ export class Session {
     this.lastClockChange = performance.now();
   }
 
-  resync() {
-    this.stopAll({ keepClock: true });
+  // Firefox can still be frozen after Play, a seek or a hold. Remember
+  // the position before scheduling speech, including for cached audio.
+  preparePlayback() {
     const video = this.video;
+    if (IN_FIREFOX && this.attached && !video.paused && !video.seeking && !this.buffering && !this.anchor) {
+      this.buffering = { media: video.currentTime };
+    }
+  }
+
+  // Firefox may start a source a block late even when start() was on time.
+  // A ramp scheduled in the same task counts down on the audio clock. Its
+  // first rendered sample tells us how late the voice started. This signal
+  // goes only to its own analyser, never to the output.
+  measureStart(anchor) {
+    const { context, ctx: when } = anchor;
+    anchor.startChunk = chunkIndex(anchor.media);
+    const meter = context.createAnalyser();
+    meter.fftSize = 8192;
+    const marker = context.createConstantSource();
+    marker.offset.setValueAtTime(DRIFT_LIMIT, when);
+    marker.offset.linearRampToValueAtTime(0, when + DRIFT_LIMIT);
+    marker.connect(meter);
+    marker.onended = () => {
+      marker.disconnect();
+      if (this.anchor !== anchor) return;
+      const samples = new Float32Array(meter.fftSize);
+      meter.getFloatTimeDomainData(samples);
+      if (samples[0] !== 0) return; // the meter may have lost the start
+      const first = samples.find(value => value > 0);
+      // A measured zero is different from an incomplete recording.
+      if (first) anchor.startDelay = Math.max(0, DRIFT_LIMIT - first);
+    };
+    marker.start(when);
+    marker.stop(when + DRIFT_LIMIT);
+  }
+
+  // Firefox can fire playing before the video clock or audio resumes.
+  // The element's audio can return a frame before currentTime moves. Listen
+  // for it without sending it to the speakers. Silence uses the clock instead.
+  waitForPlayback(wait) {
+    const { ctx, element } = this.graph;
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 1024;
+    const samples = new Float32Array(meter.fftSize);
+    element.connect(meter);
+    this.noteClock();
+    const timer = setInterval(() => {
+      meter.getFloatTimeDomainData(samples);
+      if (this.video.currentTime !== wait.media || samples.some((sample) => sample !== 0)) {
+        this.resync({ soundReturned: true });
+      } else if (performance.now() - this.lastClockChange > STALL_MS) {
+        this.stopAll({ buffering: true }); // still frozen: leave it to timeupdate
+      }
+    }, 8);
+    wait.cancel = () => {
+      clearInterval(timer);
+      element.disconnect(meter);
+    };
+  }
+
+  resync({ soundReturned = false } = {}) {
+    const video = this.video;
+    const wait = this.buffering;
+    if (wait && this.attached && !soundReturned && !video.paused && !video.seeking && video.currentTime === wait.media) {
+      if (!wait.cancel && video.readyState >= 3) this.waitForPlayback(wait);
+      return;
+    }
+    this.stopAll({ keepClock: true });
     if (!this.on || this.failure || !this.attached || video.paused || video.seeking || video.readyState < 3) return;
     this.noteClock();
     if (DEBUG) this.stats.resyncs++;
+    if (IN_FIREFOX) this.driftStrikes = 0;
     this.recentDrift = [];
     this.trace({ e: "resync", rate: video.playbackRate });
-    this.anchor = { context: this.graph.ctx, ctx: this.graph.ctx.currentTime, media: video.currentTime, rate: video.playbackRate };
-    const k = chunkIndex(video.currentTime);
+    // Firefox can report the first frame just before the audio. Reserve
+    // the usual scheduling lead in real time, without skipping any of
+    // the word at the frozen position. A later frame uses the live clock.
+    const resume = wait && video.playbackRate === 1 && video.currentTime >= wait.media &&
+      video.currentTime - wait.media <= DRIFT_STEADY;
+    // Start a retained tail immediately. Allow for any movement since
+    // the stop and leave room for the audio device to start.
+    const tail = resume && wait.tail
+      ? Math.min(wait.tail, DRIFT_LIMIT - SCHEDULE_LEAD - (video.currentTime - wait.media)) : 0;
+    const media = resume ? wait.media - tail : video.currentTime;
+    const ctx = this.graph.ctx;
+    this.anchor = { context: ctx, ctx: ctx.currentTime + (resume && !tail ? SCHEDULE_LEAD : 0), media, rate: video.playbackRate };
+    const k = chunkIndex(media);
     // Inside a crossfade the previous chunk's tail is still audible.
-    for (let i = chunkIndex(Math.max(0, video.currentTime - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i);
+    for (let i = chunkIndex(Math.max(0, media - OVERLAP_SECONDS)); i <= k + 2; i++) this.schedule(i, tail > 0);
+    if (resume && this.sources.has(chunkIndex(media))) this.measureStart(this.anchor);
   }
 
-  schedule(k) {
+  schedule(k, immediate = false) {
     const chunk = this.chunks.get(k);
     if (!chunk?.buffer || this.unchecked.has(k) || this.sources.has(k) || !this.anchor || this.anchor.context !== this.graph.ctx) return;
     // Only chunks around the playhead; later ones are scheduled as playback nears them.
-    const time = this.video.currentTime;
+    const time = immediate ? this.anchor.media : this.video.currentTime;
     if (k < chunkIndex(Math.max(0, time - OVERLAP_SECONDS)) || k > chunkIndex(time) + 2) return;
-    const { rate } = this.anchor;
+    const { rate, correction } = this.anchor;
     // Like the page's own audio, keep the voice's pitch when sped up or slowed down.
     const stretched = rate !== 1 && this.video.preservesPitch !== false;
     const ctx = this.graph.ctx;
-    const now = ctx.currentTime + 0.01;
+    const now = ctx.currentTime + (immediate ? 0 : SCHEDULE_LEAD);
     // Before validFrom the chunk holds no captured audio: it starts there.
-    const lead = Math.max(0, chunk.validFrom - chunkStart(k)) / rate;
-    let when = this.anchor.ctx + (chunkStart(k) - this.anchor.media) / rate + lead;
-    let offset = lead * rate; // seconds into the chunk
+    const start = Math.max(chunk.validFrom, chunkStart(k));
+    let when = contextAt(this.anchor, start);
+    let offset = start - chunkStart(k);
     if (when < now) {
-      offset += (now - when) * rate;
+      offset = Math.max(offset, mediaAt(this.anchor, now) - chunkStart(k));
       when = now;
     }
     if (offset >= chunk.buffer.duration) return;
@@ -498,7 +637,7 @@ export class Session {
       // Each playback run fades in, so re-anchoring crossfades instead of cutting.
       this.bus = ctx.createGain();
       this.bus.gain.setValueAtTime(0, when);
-      this.bus.gain.linearRampToValueAtTime(1, when + 0.01);
+      this.bus.gain.linearRampToValueAtTime(1, when + FADE_IN_SECONDS);
       this.bus.connect(this.graph.output);
     }
     let source;
@@ -514,7 +653,10 @@ export class Session {
     } else {
       source = ctx.createBufferSource();
       source.buffer = chunk.buffer;
-      source.playbackRate.value = rate;
+      if (correction && when < this.anchor.ctx) {
+        source.playbackRate.value = correction;
+        source.playbackRate.setValueAtTime(rate, this.anchor.ctx);
+      } else source.playbackRate.value = rate;
       source.connect(this.bus);
       source.start(when, offset);
     }
@@ -524,6 +666,37 @@ export class Session {
       if (this.sources.get(k) === source) this.sources.delete(k);
     };
     if (DEBUG && this.stats.firstAudioMs === null) this.stats.firstAudioMs = performance.now() - this.stats.started;
+  }
+
+  // Firefox reports the playhead in steps. A single late reading can be
+  // much farther off than the typical offset that triggered the correction.
+  steadyDrift() {
+    const readings = [...this.recentDrift].sort((a, b) => a - b);
+    const mid = Math.floor(readings.length / 2);
+    return readings.length % 2 ? readings[mid] : (readings[mid - 1] + readings[mid]) / 2;
+  }
+
+  // A small jump in either direction repeats or drops part of a word. Keep
+  // the active voice running and bring it gradually back to the picture.
+  correctDrift(now, expected, drift) {
+    const correction = 1 + drift / CORRECTION_SECONDS;
+    const end = now + CORRECTION_SECONDS;
+    this.anchor.started ??= this.anchor.ctx;
+    this.anchor.ctx = end;
+    this.anchor.media = expected + drift + CORRECTION_SECONDS;
+    this.anchor.correction = correction;
+    for (const [k, source] of [...this.sources]) {
+      if (chunkStart(k) > expected + SCHEDULE_LEAD) {
+        // Its start time was set on the old clock. Leave playing chunks alone.
+        this.unschedule(k);
+        this.schedule(k);
+      } else {
+        source.playbackRate.setValueAtTime(correction, now);
+        source.playbackRate.setValueAtTime(1, end);
+      }
+    }
+    this.recentDrift = [];
+    this.trace({ e: "adjust", rate: correction });
   }
 
   // Make time-stretched audio up to STRETCH_AHEAD past the context's clock.
@@ -704,7 +877,10 @@ export class Session {
     // Chrome only fires ended if the seek to the end finishes while playing.
     // Release during the seek, before play() would rewind an ended video.
     if (needed || !playing || !audible || (video.seeking && video.duration > 0 && time >= video.duration)) {
-      if (this.intent.held) this.intent.release();
+      if (this.intent.held) {
+        this.intent.release();
+        this.preparePlayback();
+      }
     } else if (video.readyState >= 3 || this.intent.held || blocked) {
       // A video still buffering is left to the site until it could play.
       this.hold();
@@ -730,11 +906,11 @@ export class Session {
     // whatever events did or did not fire, a paused or empty video gets no audio.
     const now = performance.now();
     if (video.currentTime !== this.lastClock) this.noteClock();
-    if (this.sources.size && (video.paused || video.readyState < 2)) this.stopAll();
+    if (video.paused && (this.sources.size || this.buffering)) this.stopAll();
     const stalled = !video.paused && (video.readyState < 3 || now - this.lastClockChange > STALL_MS);
     if (stalled) {
       if (this.sources.size) this.trace({ e: "stall" });
-      this.stopAll();
+      this.stopAll({ buffering: true });
     } else if (!video.paused && !video.seeking) {
       if (!this.anchor || this.anchor.context !== this.graph.ctx) this.resync();
       else {
@@ -760,7 +936,8 @@ export class Session {
         // The drift first: the page holds video.currentTime still within a
         // task while the audio clock moves on, so time spent making audio
         // before reading both would look like drift.
-        const expected = this.anchor.media + (this.graph.ctx.currentTime - this.anchor.ctx) * this.anchor.rate;
+        const ctxTime = this.graph.ctx.currentTime;
+        const expected = mediaAt(this.anchor, ctxTime);
         const drift = video.currentTime - expected;
         if (DEBUG) {
           this.stats.drift.push(Math.round(drift * 1000));
@@ -770,14 +947,28 @@ export class Session {
         // A steady small offset (e.g. an anchor taken just before the audio
         // device restarted) is corrected too; single jitter spikes are not.
         this.recentDrift = [...(this.recentDrift ?? []), drift].slice(-DRIFT_SAMPLES);
-        const steady = this.recentDrift.length === DRIFT_SAMPLES &&
-          (this.recentDrift.every((d) => d > DRIFT_STEADY) || this.recentDrift.every((d) => d < -DRIFT_STEADY)) &&
-          !(performance.now() - (this.steadyAt ?? -Infinity) < 20000); // not again if it did not help
-        if (this.driftStrikes >= 2 || steady) {
+        const consistent = this.recentDrift.every((d) => d > DRIFT_STEADY) ||
+          this.recentDrift.every((d) => d < -DRIFT_STEADY);
+        const canAdjust = now - (this.steadyAt ?? -Infinity) >= 20000;
+        const steady = this.recentDrift.length === DRIFT_SAMPLES && consistent && canAdjust;
+        // Two coarse Firefox readings can cross the limit together. Act on
+        // the second one, but do not jump if the typical error is still small.
+        const large = this.driftStrikes >= 2;
+        const offset = (large || steady) && IN_FIREFOX && this.anchor.rate === 1 && consistent
+          ? this.steadyDrift() : null;
+        const small = offset !== null && Math.abs(offset) <= DRIFT_LIMIT &&
+          (!large || this.recentDrift.slice(-2).every(d => Math.abs(d - offset) <= DRIFT_LIMIT));
+        const adjusting = this.anchor.correction && ctxTime < this.anchor.ctx;
+        const needsSync = steady || (large && !(small && adjusting));
+        if (needsSync) {
           this.driftStrikes = 0;
-          if (steady) this.steadyAt = performance.now();
+          if (steady || (small && canAdjust)) this.steadyAt = now;
           this.trace({ e: "drift", ms: Math.round(drift * 1000), steady });
-          this.resync();
+          if (small && canAdjust) {
+            this.correctDrift(ctxTime, expected, offset);
+          } else {
+            this.resync();
+          }
         } else {
           for (let i = k; i <= k + 2; i++) this.schedule(i);
           this.fillStretched();
