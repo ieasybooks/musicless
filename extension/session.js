@@ -150,7 +150,7 @@ export class Session {
     this.resumeClock = null; // after hidden source disposal, verify the clock before letting video advance
     this.pictureWait = null; // then wait for the picture before starting the voice
     this.audioRestarts = 0;
-    this.restarting = false; // its frozen AudioContext is being restarted
+    this.restarting = false; // waiting for Safari's audio device to start
     this.leavingGuarded = null; // when a reload out of Enhanced Security mode was asked for
     this.ticks = 0;
     this.stats = { holds: 0, resyncs: 0, made: 0, timings: [], drift: [], firstAudioMs: null };
@@ -158,7 +158,7 @@ export class Session {
     this.disposed = false;
     this.intent = new PlaybackIntent(video, (playing) => {
       // Resume in the Play gesture itself, before the queued native event.
-      if (playing && this.resumeClock && this.on && this.settings.consented && !this.hiddenChoice) resumeAudio();
+      if (playing && IN_SAFARI) this.resumeForPlay();
       if (playing) this.preparePlayback();
       this.tick();
     });
@@ -201,7 +201,8 @@ export class Session {
       this.resync();
     });
     on("play", () => {
-      if (!IN_SAFARI || (this.on && this.settings.consented && this.intent.wantsPlay)) resumeAudio();
+      if (!IN_SAFARI) resumeAudio();
+      else if (this.intent.wantsPlay) this.resumeForPlay();
       this.wake();
     });
     on("pause", () => {
@@ -215,8 +216,11 @@ export class Session {
     on("ratechange", () => this.resync({ transition: true }));
     on("waiting", () => this.stopAll({ buffering: true })); // the video is buffering: its clock stops
     on("timeupdate", () => {
-      // Playback continued on the original source. A later change is unrelated.
-      if (this.hiddenChoice?.stage === "hidden" && !document.hidden && !video.paused) this.hiddenChoice = null;
+      // Once playback continues on the original source, a later reset is
+      // unrelated to hiding the tab, even if it is still in the background.
+      const choice = this.hiddenChoice;
+      if (choice?.stage === "hidden" && !video.paused && video.src === choice.url &&
+          (!document.hidden || video.currentTime > choice.position)) this.hiddenChoice = null;
       if (this.pictureWait?.moving()) this.resync();
       if (video.currentTime !== this.lastClock) this.noteClock();
       if (this.buffering && video.readyState >= 3 && video.currentTime !== this.buffering.media) this.resync();
@@ -228,12 +232,17 @@ export class Session {
     on("loadstart", () => this.checkSource());
     // A reset element fires no pause event: stop what was scheduled at once.
     const emptied = () => {
-      if (this.hiddenChoice?.stage === "hidden") this.hiddenChoice.stage = "emptied";
+      // A paused video can get its replacement in one step on return. A
+      // direct swap during playback can be an ad or the next playlist item.
+      if (this.hiddenChoice?.stage === "hidden") {
+        if (!video.src || !this.intent.wantsPlay) this.hiddenChoice.stage = "emptied";
+        else this.hiddenChoice = null;
+      }
       this.stopAll();
       this.checkSource();
       // No stream remains to reach the usual background sleep timer. Give up
       // the device now, before iOS can detach it from a "running" context.
-      if (IN_SAFARI && document.hidden && this.on && this.graph) {
+      if (IN_SAFARI && !video.src && document.hidden && this.on && this.graph) {
         releaseSafariAudio(video);
         this.resumeClock = {};
       }
@@ -250,7 +259,7 @@ export class Session {
         // that a touch to reveal the controls would otherwise release.
         const id = this.settings.consented && (this.on || this.settings.autoStart) && watchId(video);
         if (id && this.sourceUrl.startsWith("blob:") && !video.ended && Number.isFinite(video.duration) && video.duration > 0) {
-          this.hiddenChoice = { id, url: this.sourceUrl, duration: video.duration, on: this.on, stage: "hidden" };
+          this.hiddenChoice = { id, url: this.sourceUrl, duration: video.duration, position: video.currentTime, on: this.on, stage: "hidden" };
         }
       }
     };
@@ -288,6 +297,10 @@ export class Session {
 
   // ---- what the button calls -------------------------------------------------
 
+  get restoringChoice() {
+    return this.hiddenChoice?.stage === "hidden" ? null : this.hiddenChoice;
+  }
+
   toggle() {
     if (!this.settings.consented) return; // the button opens the welcome page instead
     if (this.status === "blocked") {
@@ -297,7 +310,7 @@ export class Session {
       return;
     }
     if (this.failure) return;
-    if (this.hiddenChoice?.stage === "loading") {
+    if (this.restoringChoice) {
       this.hiddenChoice.on = !this.hiddenChoice.on;
       this.update();
       return;
@@ -998,6 +1011,22 @@ export class Session {
     this.fail("audio", "the restored video did not finish seeking");
   }
 
+  // Play can arrive while Safari still has the audio device suspended.
+  // Don't offer a second Play button while the first request is pending.
+  resumeForPlay() {
+    if (!this.on || !this.settings.consented || this.failure || this.restoringChoice || this.restarting) return;
+    const pending = resumeAudio();
+    if (pending) this.waitForAudio(pending);
+  }
+
+  waitForAudio(pending) {
+    this.restarting = true;
+    pending.then(() => {
+      this.restarting = false;
+      this.tick();
+    });
+  }
+
   // Safari: the video waits while its frozen AudioContext starts again.
   restartAudio() {
     if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
@@ -1006,13 +1035,9 @@ export class Session {
     }
     this.audioRestarts++;
     this.ctxClock = null;
-    this.restarting = true;
     this.hold();
+    this.waitForAudio(restartSafariAudio({ fresh: this.audioRestarts > 1 }));
     this.update();
-    restartSafariAudio({ fresh: this.audioRestarts > 1 }).then(() => {
-      this.restarting = false;
-      this.tick();
-    });
   }
 
   bufferedAhead() {
@@ -1027,7 +1052,9 @@ export class Session {
     if (this.disposed) return;
     // After disposal neither a pending hold nor an automatic play before
     // metadata should start the replacement. A fresh Play works once identified.
-    if (this.hiddenChoice && this.hiddenChoice.stage !== "hidden") this.intent.cancel({ hold: !!this.failure });
+    // A different video can already request Play before its loadstart.
+    const choice = this.restoringChoice;
+    if (choice && choice.id === watchId(this.video)) this.intent.cancel({ hold: !!this.failure });
     if (this.on && this.settings.consented && !this.failure && !chrome.runtime?.id) this.fail("updated");
     if (IN_SAFARI && this.on && this.settings.consented && this.graph &&
         this.video.dataset.musiclessNativeSilence !== "1") {
@@ -1280,11 +1307,11 @@ export class Session {
 
   computeStatus() {
     if (!this.settings.consented) return "setup";
-    if (!this.on) return "off";
     if (this.failure) return "failed";
     // The replacement is silenced until metadata confirms its identity.
     // Show the saved choice throughout that check, including a manual Off.
-    if (this.hiddenChoice?.stage === "loading") return this.hiddenChoice.on ? "on" : "off";
+    if (this.restoringChoice) return this.hiddenChoice.on ? "on" : "off";
+    if (!this.on) return "off";
     const ctx = this.graph?.ctx;
     const { ended, volume } = this.video;
     const muted = isMuted(this.video);
@@ -1305,7 +1332,7 @@ export class Session {
   snapshot() {
     return {
       status: this.status,
-      on: this.hiddenChoice?.stage === "loading" ? this.hiddenChoice.on : this.on,
+      on: this.restoringChoice?.on ?? this.on,
       failure: this.failure,
       streamId: this.streamId,
       attached: this.attached,

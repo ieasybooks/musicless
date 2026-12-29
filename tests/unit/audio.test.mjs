@@ -323,6 +323,15 @@ test("in Safari, sound paused in the background is let go of and taken back, and
   assert.equal(contexts[0].state, "closed");
 });
 
+test("Safari stops waiting when the audio device never answers Play", { timeout: 2000 }, async () => {
+  const safari = copyOf(SAFARI);
+  const ctx = safari.audioContext();
+  ctx.state = "suspended";
+  ctx.resume = () => new Promise(() => {});
+  await safari.resumeAudio();
+  assert.equal(ctx.state, "suspended");
+});
+
 test("Chrome does not touch navigator.audioSession", () => {
   const navigator = { audioSession: { type: "auto" } };
   copyOf(CHROME, { navigator }).audioContext();

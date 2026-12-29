@@ -109,7 +109,10 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       env.speedChecks = (env.speedChecks ?? 0) + 1;
       return slowScripts;
     },
-    resumeAudio() { env.audioRequests = (env.audioRequests ?? 0) + 1; },
+    resumeAudio() {
+      env.audioRequests = (env.audioRequests ?? 0) + 1;
+      if (graph.ctx.state !== "running") return env.audioReady;
+    },
     routeElement: (v) => {
       env.routed = (env.routed ?? 0) + 1;
       graph.video = v;
@@ -1286,6 +1289,124 @@ function backgroundWatch(autoStart, { safari = true, ad = false, path = "/watch"
   };
 }
 
+test("WebKit can replace a paused watch video immediately on return without first clearing src", () => {
+  for (const autoStart of [false, true]) {
+    const w = backgroundWatch(autoStart);
+    w.show();
+    Object.assign(w.video, { src: "blob:b", currentSrc: "", duration: NaN, readyState: 0 });
+    w.video.dispatchEvent(new Event("emptied"));
+    w.load();
+    assert.equal(w.video.muted, true);
+    w.metadata();
+    assert.equal(w.session.on, !autoStart);
+    assert.equal(w.video.paused, true);
+  }
+});
+
+test("a paused return with an intact source leaves the next video's Play request alone", async () => {
+  for (const navigateFirst of [true, false]) {
+    const w = backgroundWatch(false);
+    w.show();
+    if (navigateFirst) w.navigate("second");
+    w.empty();
+    if (!navigateFirst) w.navigate("second");
+    w.video.readyState = 0;
+    w.video.src = "blob:b";
+    await w.video.play();
+    await flush();
+    w.load();
+    w.metadata(135);
+    assert.equal(w.session.on, false);
+    assert.equal(w.video.paused, false);
+  }
+});
+
+test("background playback continues through an empty player before the next watch ID arrives", async () => {
+  const w = backgroundWatch(true, { override: false, playing: true });
+  const { video, session, graph } = w;
+  video.currentTime += 3;
+  graph.ctx.currentTime += 3;
+  w.advance(3000);
+  video.dispatchEvent(new Event("timeupdate"));
+  video.paused = true;
+  video.readyState = 0;
+  w.empty();
+  w.load();
+  await video.play();
+  await flush();
+  w.navigate("second");
+  w.metadata(135);
+  assert.equal(session.intent.wantsPlay, true);
+});
+
+test("a direct background source change keeps playing when the watch ID changes late", async () => {
+  const w = backgroundWatch(true, { override: false, playing: true });
+  const { video, session, graph, engine } = w;
+  video.currentTime += 3;
+  graph.ctx.currentTime += 3;
+  w.advance(3000);
+  video.dispatchEvent(new Event("timeupdate"));
+  session.tick();
+  Object.assign(video, { currentTime: 0, src: "blob:b", currentSrc: "", duration: NaN, readyState: 0 });
+  video.dispatchEvent(new Event("emptied"));
+  w.load();
+  w.navigate("second");
+  w.metadata(135);
+  video.readyState = 4;
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  await flush();
+  assert.equal(session.intent.wantsPlay, true);
+  assert.equal(video.paused, false);
+  assert.equal(session.resumeClock, null);
+});
+
+test("Play on an intact Safari video waits for the audio device without asking for another click", async () => {
+  for (const ready of [true, false]) {
+    const w = backgroundWatch(true, { override: false });
+    const { session, video, env, graph, engine } = w;
+    w.advance(6000);
+    session.tick();
+    graph.ctx.state = "suspended";
+    w.show();
+    let finish;
+    env.audioReady = new Promise(resolve => { finish = resolve; });
+    const states = [];
+    session.onChange = s => states.push(s.status);
+    video.play();
+    video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: true } }));
+    assert.equal(env.audioRequests, 1, "in the Play gesture");
+    await flush();
+    engine.deliver({ ...chunk(0), streamId: session.workerId });
+    assert.equal(env.audioRequests, 1, "the queued play event shares the request");
+    assert.equal(video.paused, true);
+    assert.ok(!states.includes("blocked"));
+    if (ready) graph.ctx.state = "running";
+    finish();
+    await flush();
+    assert.equal(session.status, ready ? "on" : "blocked");
+    assert.equal(video.paused, !ready);
+  }
+});
+
+test("pausing during a Safari audio wake cancels Play", async () => {
+  const w = backgroundWatch(true, { override: false });
+  const { session, video, graph, engine, env } = w;
+  w.show();
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  graph.ctx.state = "suspended";
+  let finish;
+  env.audioReady = new Promise(resolve => { finish = resolve; });
+  await video.play();
+  await flush();
+  assert.equal(session.intent.held, true);
+  video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+  graph.ctx.state = "running";
+  finish();
+  await flush();
+  assert.equal(video.paused, true);
+  assert.equal(session.intent.wantsPlay, false);
+});
+
 test("default On drops the discarded play request before Safari can restore it", async () => {
   const w = backgroundWatch(true, { override: false, playing: true, disposeOnHide: true });
   const { session, video, graph, capture, engine, advance } = w;
@@ -1460,6 +1581,25 @@ test("Safari keeps the restored Off indicator while identifying a muted replacem
     assert.equal(session.on, duration !== 200);
     assert.equal(graph.original.gain.value, duration === 200 ? 1 : 0);
     assert.equal(video.paused, true);
+  }
+});
+
+test("a tap before the replacement loads is remembered and stays visible through verification", async () => {
+  for (const override of [true, false]) {
+    const w = backgroundWatch(true, { override, disposeOnHide: true });
+    w.empty();
+    w.show();
+    w.session.toggle();
+    assert.equal(w.session.status, override ? "on" : "off");
+    assert.equal(w.session.snapshot().on, override);
+    w.load();
+    assert.equal(w.session.status, override ? "on" : "off");
+    await w.video.play();
+    await flush();
+    assert.equal(w.video.paused, true);
+    w.metadata();
+    assert.equal(w.session.on, override);
+    assert.equal(w.video.paused, true);
   }
 });
 

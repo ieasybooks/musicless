@@ -496,11 +496,15 @@ try {
     assert(state.tipHidden && !state.bezel);
     await playerUI(page);
     const watch = await page.evaluate(() => {
+      // Safari can mute the replacement until metadata confirms a saved Off.
+      ui.session.on = true;
+      ui.session.status = "off";
       ui.control.render();
       ui.control.flash();
-      return { title: ui.control.el.getAttribute("title"), bezel: !!document.querySelector(".musicless-bezel") };
+      return { title: ui.control.el.getAttribute("title"), bezel: document.querySelector(".musicless-bezel")?.dataset.on };
     });
-    assert(watch.title === null && watch.bezel, "the regular player keeps its own tooltip and the sign");
+    assert.equal(watch.title, null);
+    assert.equal(watch.bezel, "false", "the shortcut sign matches the displayed choice");
     return { shorts: state, watch };
   });
 
