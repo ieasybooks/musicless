@@ -23,6 +23,7 @@ const policies = {
   updated: { action: "reload" },
   // Safari's Enhanced Security mode (script-speed.js): a reload leaves it.
   guarded: { action: "reload" },
+  guarded_manual: { action: "reload" },
   // Worth trying again on this page.
   slow: { action: "retry" },
   error: { action: "retry", describe: false },

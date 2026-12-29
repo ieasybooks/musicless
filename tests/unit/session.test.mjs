@@ -355,6 +355,25 @@ test("Safari: a first chunk that is not there after 4 s in Enhanced Security mod
   assert.equal(reloads.length, 0, "an embedded player's own reload would not leave that mode");
 });
 
+test("Safari never automatically reloads a video that would return with its original sound", async () => {
+  const w = sessionSandbox({ safari: true, settings: { autoStart: false }, slowScripts: true });
+  const { session, video, env } = w;
+  session.toggle();
+  w.advance(4500);
+  session.tick();
+  await flush();
+  assert.equal(env.messages, undefined);
+  assert.equal(session.failure?.message, "failure_guarded_manual");
+  assert.equal(session.failure.action, "reload");
+  await video.play();
+  await flush();
+  assert.equal(video.paused, true);
+  assert.equal(video.muted, true);
+  assert.equal(env.settings.autoStart, false);
+  session.retry();
+  assert.deepEqual(plain(env.messages), [{ type: "leave-enhanced-security", asked: true }]);
+});
+
 test("Safari: in Enhanced Security mode, a tab the background page will not load again fails at once, with Reload page", async () => {
   const { session, env, advance } = sessionSandbox({ safari: true, slowScripts: true, reloadsTab: false });
   advance(4500);
@@ -1464,6 +1483,37 @@ test("a tap during Safari metadata verification changes the displayed choice wit
     assert.equal(session.intent.wantsPlay, false);
   }
 });
+
+for (const failure of ["missed", "codec"]) {
+  test(`Safari keeps playback paused if restoration fails before metadata (${failure})`, async () => {
+    const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+    const { video, session, engine } = w;
+    w.empty();
+    w.show();
+    if (failure === "missed") w.capture.urls.delete("blob:b");
+    w.load();
+    if (failure === "missed") {
+      w.advance(2100);
+      session.tick();
+    } else {
+      engine.deliver({ type: "unsupported", reason: "codec", streamId: session.workerId });
+    }
+    assert.equal(session.failure?.reason, failure);
+    if (failure === "missed") session.tick(); // another tick can precede metadata
+    assert.equal(session.intent.held, true);
+    w.metadata();
+    video.readyState = 4;
+    await video.play();
+    await flush();
+    assert.equal(session.status, "failed");
+    assert.equal(video.paused, true, "Play alone cannot advance a silent video");
+    assert.equal(video.muted, true);
+    session.turnOff();
+    await flush();
+    assert.equal(video.paused, false, "Play original sound still works");
+    assert.equal(video.muted, false);
+  });
+}
 
 test("Safari resumes Web Audio on a restored Play request before the native event, never for a canceled start", async () => {
   const w = backgroundWatch(false, { disposeOnHide: true, playing: true });

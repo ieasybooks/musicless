@@ -274,8 +274,8 @@ export class Session {
         if (choice?.stage !== "loading" || sourceOf(video) !== this.sourceUrl) return;
         this.hiddenChoice = null;
         const same = choice.id === watchId(video) && Math.abs(video.duration - choice.duration) < 0.1;
-        if (same) this.intent.cancel(); // a native play event may still be queued
-        if (same && choice.on && this.resumeClock) this.restoreSeek = { id: choice.id, loaded: performance.now() };
+        if (same) this.intent.cancel({ hold: !!this.failure }); // a native play event may still be queued
+        if (same && choice.on && this.resumeClock && !this.failure) this.restoreSeek = { id: choice.id, loaded: performance.now() };
         const remove = same ? choice.on : this.settings.autoStart;
         if (!remove) this.turnOff();
         else this.update();
@@ -326,7 +326,7 @@ export class Session {
   }
 
   retry() {
-    if (this.failure?.reason === "guarded") {
+    if (this.failure?.reason === "guarded" || this.failure?.reason === "guarded_manual") {
       // The whole tab is in that mode, also around an embedded player: the
       // background page loads all of it again.
       chrome.runtime.sendMessage({ type: "leave-enhanced-security", asked: true }).catch(() => {});
@@ -936,6 +936,9 @@ export class Session {
 
   // Safari: the background page loads the page again, once per tab (background.js).
   leaveGuarded() {
+    // A fresh page starts with the default. Never bring back music by reloading
+    // a video the user turned removal on for.
+    if (!this.settings.autoStart) return this.fail("guarded_manual");
     this.leavingGuarded = performance.now();
     this.trace({ e: "guarded" });
     chrome.runtime.sendMessage({ type: "leave-enhanced-security" }).catch(() => false).then((reloading) => {
@@ -1024,7 +1027,7 @@ export class Session {
     if (this.disposed) return;
     // After disposal neither a pending hold nor an automatic play before
     // metadata should start the replacement. A fresh Play works once identified.
-    if (this.hiddenChoice && this.hiddenChoice.stage !== "hidden") this.intent.cancel();
+    if (this.hiddenChoice && this.hiddenChoice.stage !== "hidden") this.intent.cancel({ hold: !!this.failure });
     if (this.on && this.settings.consented && !this.failure && !chrome.runtime?.id) this.fail("updated");
     if (IN_SAFARI && this.on && this.settings.consented && this.graph &&
         this.video.dataset.musiclessNativeSilence !== "1") {
