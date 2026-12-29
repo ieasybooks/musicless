@@ -28,7 +28,7 @@ class GainNode {
 
 // A copy of Musicless (audio.js) in the browser `base` names. Its context's
 // clock reads 10; `videos` are the page's.
-function copyOf(base, { failing = false, videos = [], AudioContext, navigator = {} } = {}) {
+function copyOf(base, { failing = false, videos = [], AudioContext, navigator = {}, window = { addEventListener() {} } } = {}) {
   AudioContext ??= class {
     constructor() {
       this.currentTime = 10;
@@ -46,7 +46,7 @@ function copyOf(base, { failing = false, videos = [], AudioContext, navigator = 
     resume() { this.state = "running"; return Promise.resolve(); }
   };
   return load("audio.js", {
-    AudioContext, GainNode, Event, XPCNativeWrapper: (value) => value, window: { addEventListener() {} },
+    AudioContext, GainNode, Event, XPCNativeWrapper: (value) => value, window,
     chrome: { runtime: { getURL: (path) => base + path } }, document: { querySelectorAll: () => videos },
     navigator, setTimeout,
   });
@@ -327,4 +327,46 @@ test("Chrome does not touch navigator.audioSession", () => {
   const navigator = { audioSession: { type: "auto" } };
   copyOf(CHROME, { navigator }).audioContext();
   assert.equal(navigator.audioSession.type, "auto");
+});
+
+test("Safari ignores control reveals while released, but a playing or held video can still unlock sound", () => {
+  const gestures = new EventTarget();
+  const element = { ...video(), muted: false, dataset: {} };
+  const neighbor = { ...video(), muted: false, dataset: {} };
+  const navigator = { audioSession: { type: "auto" } };
+  const calls = [];
+  class Device {
+    constructor() { this.state = "running"; this.destination = {}; this.edges = []; }
+    createGain() { return new GainNode(this, "output"); }
+    suspend() { calls.push("suspend"); this.state = "suspended"; return Promise.resolve(); }
+    resume() { calls.push("resume"); this.state = "running"; return Promise.resolve(); }
+  }
+  const a = copyOf(SAFARI, { AudioContext: Device, navigator, videos: [element, neighbor], window: gestures });
+  a.setOriginalAudible(a.routeElement(element), false);
+  a.releaseSafariAudio(element);
+  for (const type of ["pointerdown", "touchend", "keydown"]) gestures.dispatchEvent(new Event(type));
+  assert.deepEqual(calls, ["suspend"], "reveal must not drain the previous voice");
+  assert.equal(navigator.audioSession.type, "auto");
+  a.resumeAudio();
+  assert.deepEqual(calls, ["suspend", "resume"], "explicit playback still resumes sound");
+  a.releaseSafariAudio(element);
+  a.setOriginalAudible(a.routeElement(neighbor), false);
+  neighbor.dataset.musiclessPlaybackHeld = "1";
+  gestures.dispatchEvent(new Event("keydown"));
+  assert.equal(navigator.audioSession.type, "playback");
+  delete neighbor.dataset.musiclessPlaybackHeld;
+  a.releaseSafariAudio(element);
+  neighbor.paused = false;
+  gestures.dispatchEvent(new Event("pointerdown"));
+  assert.deepEqual(calls, ["suspend", "resume", "suspend", "resume", "suspend", "resume"]);
+});
+
+test("the first gesture still unlocks an initially suspended context in every browser", () => {
+  for (const base of [SAFARI, FIREFOX, CHROME]) {
+    const window = new EventTarget();
+    const ctx = copyOf(base, { window }).audioContext();
+    ctx.state = "suspended";
+    window.dispatchEvent(new Event("touchend"));
+    assert.equal(ctx.state, "running");
+  }
 });

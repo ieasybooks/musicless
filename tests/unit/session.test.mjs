@@ -109,7 +109,7 @@ function sessionSandbox({ video: props, settings = {}, streams = { "blob:a": 1 }
       env.speedChecks = (env.speedChecks ?? 0) + 1;
       return slowScripts;
     },
-    resumeAudio() {},
+    resumeAudio() { env.audioRequests = (env.audioRequests ?? 0) + 1; },
     routeElement: (v) => {
       env.routed = (env.routed ?? 0) + 1;
       graph.video = v;
@@ -1417,6 +1417,24 @@ for (const [scenario, options] of [
     assert.equal(w.graph.original.gain.value, 0);
   });
 }
+
+test("Safari resumes Web Audio on a restored Play request before the native event, never for a canceled start", async () => {
+  const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  const { video, session, env } = w;
+  await flush();
+  w.empty();
+  w.show();
+  w.load();
+  const count = env.audioRequests ?? 0;
+  await video.play();
+  await flush();
+  assert.equal(env.audioRequests ?? 0, count, "metadata still pending");
+  w.metadata();
+  video.paused = false;
+  video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: true } }));
+  assert.equal(env.audioRequests, count + 1);
+  assert.equal(session.intent.wantsPlay, true);
+});
 
 // The player's initial seek on a restored blob can still be pending when
 // Play is tapped, even though the target has been buffered for 13 seconds.

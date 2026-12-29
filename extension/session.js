@@ -157,6 +157,8 @@ export class Session {
     this.events = [];
     this.disposed = false;
     this.intent = new PlaybackIntent(video, (playing) => {
+      // Resume in the Play gesture itself, before the queued native event.
+      if (playing && this.resumeClock && this.on && this.settings.consented && !this.hiddenChoice) resumeAudio();
       if (playing) this.preparePlayback();
       this.tick();
     });
@@ -199,7 +201,7 @@ export class Session {
       this.resync();
     });
     on("play", () => {
-      resumeAudio();
+      if (!IN_SAFARI || (this.on && this.settings.consented && this.intent.wantsPlay)) resumeAudio();
       this.wake();
     });
     on("pause", () => {
