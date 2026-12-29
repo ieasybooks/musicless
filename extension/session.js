@@ -38,6 +38,7 @@ const HOLD_LIMIT_MS = 30000;
 const GUARDED_MS = 4000; // Safari: still no audio this long into a hold, check for Enhanced Security mode
 const LEAVE_GUARDED_MS = 5000; // a reload asked for to leave it that has not come: offer the button
 const UNKNOWN_SOURCE_MS = 2000;
+const RESTORE_RETRY_MS = 1500; // a buffered seek normally finishes before Play
 const RESUME_PROGRESS = 0.024; // seconds of progress, past the brief 17–21 ms starts seen on iPhone
 const FADE_IN_SECONDS = 0.01;
 const SCHEDULE_LEAD = 0.010; // seconds of headroom when starting a voice
@@ -94,6 +95,13 @@ function watchId(video) {
   return new URL(location.href).searchParams.get("v");
 }
 
+function containsTime(ranges, time) {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= time && time < ranges.end(i)) return true;
+  }
+  return false;
+}
+
 // During a small sync correction the anchor is the point where we return
 // to normal speed. On each side the two clocks are related by a fixed rate.
 function mediaAt(anchor, time) {
@@ -138,6 +146,7 @@ export class Session {
     this.lastClock = -1;
     this.lastClockChange = 0;
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
+    this.restoreSeek = null; // the player's initial seek on a restored Safari watch video
     this.resumeClock = null; // after hidden source disposal, verify the clock before letting video advance
     this.pictureWait = null; // then wait for the picture before starting the voice
     this.audioRestarts = 0;
@@ -158,12 +167,26 @@ export class Session {
       this.listeners.push([type, handler]);
     };
     on("seeking", () => {
+      const seek = this.restoreSeek;
+      if (seek && seek.target === undefined) {
+        // Only the player's paused seek right after metadata, never a later scrub.
+        if (video.paused && !this.intent.wantsPlay && performance.now() - seek.loaded < 1000) {
+          seek.target = video.currentTime;
+        } else {
+          this.restoreSeek = null;
+        }
+      }
       this.cancelPictureWait();
       this.stopAll();
       this.requested = null; // the current chunk is needed from the new position
       this.wake();
     });
     on("seeked", () => {
+      const restored = this.restoreSeek;
+      this.restoreSeek = null;
+      // A restored seek may finish after Play. Check the picture now,
+      // before the next 250 ms tick can miss the beginning of a word.
+      if (restored && this.resumeClock && this.intent.wantsPlay) return this.tick();
       this.preparePlayback();
       this.resync({ transition: true });
     });
@@ -180,7 +203,10 @@ export class Session {
       this.wake();
     });
     on("pause", () => {
-      if (video.paused && !this.intent.held) this.cancelPictureWait(); // ignore a queued pause from our hold
+      if (video.paused && !this.intent.held) { // ignore a queued pause from our hold
+        this.restoreSeek = null;
+        this.cancelPictureWait();
+      }
       // A pause queued by our hold can arrive after playback resumed.
       if (video.paused || !this.buffering) this.stopAll();
     });
@@ -216,6 +242,7 @@ export class Session {
     // YouTube can remove src and lose duration during visibilitychange, before
     // the event reaches document's bubble listeners. Remember the choice first.
     this.onHide = () => {
+      if (document.hidden) this.restoreSeek = null;
       if (document.hidden && this.sourceUrl && !this.hiddenChoice) {
         // Even with default On, the discarded source can leave a play request
         // that a touch to reveal the controls would otherwise release.
@@ -246,6 +273,7 @@ export class Session {
         this.hiddenChoice = null;
         const same = choice.id === watchId(video) && Math.abs(video.duration - choice.duration) < 0.1;
         if (same) this.intent.cancel(); // a native play event may still be queued
+        if (same && choice.on && this.resumeClock) this.restoreSeek = { id: choice.id, loaded: performance.now() };
         const remove = same ? choice.on : this.settings.autoStart;
         if (!remove) this.turnOff();
       });
@@ -398,6 +426,7 @@ export class Session {
 
   // Stop separating (the stream, scheduled audio and chunks); keeps on/off and routing.
   stopProcessing() {
+    this.restoreSeek = null;
     this.cancelPictureWait();
     this.detach();
     this.stopAll();
@@ -926,6 +955,38 @@ export class Session {
     this.pictureWait = { moving, timer };
   }
 
+  // On iPhone the restored video can stay at HAVE_METADATA, seeking
+  // forever inside a full buffer. Once the user has started playback and
+  // the voice is ready, retry the exact position once. Never skip ahead.
+  checkRestoreSeek(ready) {
+    const { video, restoreSeek: seek } = this;
+    const time = video.currentTime;
+    if (!video.seeking || time !== seek.target || video.ended || document.hidden ||
+        video.src !== this.sourceUrl || sourceOf(video) !== this.sourceUrl || watchId(video) !== seek.id) {
+      this.restoreSeek = null;
+      return;
+    }
+    if (!ready || video.paused || video.readyState !== 1 ||
+        !containsTime(video.buffered, time) || !containsTime(video.seekable, time)) {
+      seek.since = null;
+      return;
+    }
+    const now = performance.now();
+    seek.since ??= now;
+    if (now - seek.since < (seek.retried ? AUDIO_START_MS : RESTORE_RETRY_MS)) return;
+    if (!seek.retried) {
+      seek.retried = true;
+      seek.since = now;
+      try {
+        video.currentTime = time;
+        return;
+      } catch {
+        // A rejected seek needs the same user-controlled recovery.
+      }
+    }
+    this.fail("audio", "the restored video did not finish seeking");
+  }
+
   // Safari: the video waits while its frozen AudioContext starts again.
   restartAudio() {
     if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
@@ -1098,6 +1159,10 @@ export class Session {
     } else if (video.readyState >= 3 || this.intent.held || blocked) {
       // A video still buffering is left to the site until it could play.
       this.hold();
+    }
+    if (this.restoreSeek?.target !== undefined) {
+      this.checkRestoreSeek(playing && audible && needed && clockMoved);
+      if (this.failure) return;
     }
     if (blocked) this.holdStarted = performance.now(); // waiting for the user, not for Musicless
     // Safari opens a link from another app in Enhanced Security mode, where

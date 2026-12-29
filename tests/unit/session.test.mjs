@@ -1418,6 +1418,189 @@ for (const [scenario, options] of [
   });
 }
 
+// The player's initial seek on a restored blob can still be pending when
+// Play is tapped, even though the target has been buffered for 13 seconds.
+function pendingHomeSeek(target = 45.970, delay = 6) {
+  const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  const { video, session, graph, advance, engine } = w;
+  video.dispatchEvent(new Event("emptied"));
+  advance(60825);
+  w.show();
+  w.load();
+  video.readyState = 1;
+  w.metadata();
+  const writes = [];
+  let position = target;
+  Object.defineProperty(video, "currentTime", {
+    configurable: true,
+    get: () => position,
+    set(value) {
+      writes.push(value);
+      position = value;
+      video.seeking = true;
+      queueMicrotask(() => video.dispatchEvent(new Event("seeking")));
+    },
+  });
+  video.buffered = { length: 1, start: () => 44.667, end: () => 69.667 };
+  video.seekable = { length: 1, start: () => 0, end: () => video.duration };
+  advance(delay);
+  video.seeking = true;
+  video.dispatchEvent(new Event("seeking"));
+  for (const k of [3, 4]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  const tick = (ms) => {
+    advance(ms);
+    graph.ctx.currentTime += ms / 1000;
+    session.tick();
+  };
+  const play = async () => {
+    await video.play();
+    await flush();
+    tick(40);
+    await flush();
+  };
+  const finish = () => {
+    video.seeking = false;
+    video.readyState = 4;
+    video.dispatchEvent(new Event("seeked"));
+  };
+  return { ...w, writes, tick, play, finish, move(ms) { position += ms / 1000; } };
+}
+
+test("Safari retries a stuck Home seek once at the exact position after Play, then preserves first speech", async () => {
+  const { video, session, graph, started, writes, tick, play, finish, move, poll } = pendingHomeSeek();
+  tick(13570);
+  assert.equal(video.paused, true);
+  assert.deepEqual(writes, []);
+  await play();
+  tick(1250);
+  assert.equal(video.paused, false);
+  assert.deepEqual(writes, []);
+  tick(250);
+  await flush();
+  assert.deepEqual(writes, [45.970]);
+  assert.equal(video.muted, true);
+  assert.equal(session.intent.held, false);
+  assert.equal(started.length, 0);
+  finish();
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(started.length, 0);
+  move(25);
+  graph.ctx.currentTime += 0.025;
+  poll();
+  assert.equal(started.length, 2);
+  assert.ok(Math.abs(grid.chunkStart(3) + started[0].offset - 45.985) < 0.001);
+  tick(6000);
+  assert.equal(session.failure, null);
+  assert.deepEqual(writes, [45.970]);
+});
+
+test("Safari offers reload without looping or exposing the original when a Home seek never finishes", async () => {
+  const { video, session, graph, writes, reloads, tick, play, started } = pendingHomeSeek(45.903);
+  tick(13221);
+  await play();
+  tick(1500);
+  await flush();
+  tick(2750);
+  assert.equal(session.failure, null);
+  tick(250);
+  await flush();
+  tick(26000);
+  assert.deepEqual(writes, [45.903]);
+  assert.equal(session.failure?.action, "reload");
+  assert.equal(video.paused, true);
+  assert.equal(video.muted, true);
+  assert.equal(graph.original.gain.value, 0);
+  assert.equal(started.length, 0);
+  assert.deepEqual(reloads, []);
+});
+
+test("Safari leaves a completed Home seek and later ordinary seeks alone", async () => {
+  for (const complete of [true, false]) {
+    const w = pendingHomeSeek(46.205, complete ? 8 : 5000);
+    if (complete) {
+      w.tick(78);
+      w.finish();
+      w.video.seeking = true;
+      w.video.dispatchEvent(new Event("seeking"));
+    }
+    await w.play();
+    w.tick(2000);
+    w.tick(5000);
+    assert.deepEqual(w.writes, []);
+    assert.equal(w.session.failure, null);
+  }
+});
+
+test("Safari abandons a pending Home retry when playback, source or target changes", async () => {
+  for (const change of [
+    w => w.video.pause(),
+    w => { w.env.document.hidden = true; w.env.window.dispatchEvent(new Event("visibilitychange")); },
+    w => { w.video.volume = 0; },
+    w => { w.video.ended = true; },
+    w => { w.video.closest = () => null; },
+    w => w.navigate("other"),
+    w => w.move(100),
+    w => { w.video.src = "blob:c"; },
+    w => w.load("blob:c"),
+    w => w.session.turnOff(),
+    w => w.session.dispose(),
+  ]) {
+    const w = pendingHomeSeek();
+    await w.play();
+    w.tick(1000);
+    change(w);
+    await flush();
+    w.tick(2500);
+    w.tick(5000);
+    assert.deepEqual(w.writes, [], String(change));
+    assert.equal(w.session.failure, null, String(change));
+  }
+});
+
+test("Safari leaves network buffering alone and counts only continuous time with a seekable buffer", async () => {
+  const w = pendingHomeSeek();
+  await w.play();
+  w.tick(1250);
+  for (const key of ["buffered", "seekable"]) {
+    w.video[key].length = 0;
+    w.tick(5000);
+    w.video[key].length = 1;
+    w.tick(250);
+    w.tick(1250);
+    assert.deepEqual(w.writes, []);
+    assert.equal(w.session.failure, null);
+  }
+  w.tick(250);
+  assert.deepEqual(w.writes, [45.970]);
+  w.video.pause();
+  await flush();
+  w.tick(5000);
+  assert.equal(w.session.failure, null);
+});
+
+test("Safari only retries once playback is ready, even after a delayed clock and a rejected seek", async () => {
+  const { video, graph, tick, play, session, reloads } = pendingHomeSeek();
+  let attempts = 0;
+  Object.defineProperty(video, "currentTime", {
+    get: () => 45.970,
+    set() { attempts++; throw new Error("seek rejected"); },
+  });
+  graph.ctx.state = "suspended";
+  await play();
+  tick(6000);
+  assert.equal(attempts, 0);
+  assert.equal(session.failure, null);
+  graph.ctx.state = "running";
+  tick(1);
+  tick(40);
+  await flush();
+  tick(1500);
+  assert.equal(attempts, 1);
+  assert.equal(session.failure?.action, "reload");
+  assert.equal(video.paused, true);
+  assert.deepEqual(reloads, []);
+});
+
 // Recreate the iPhone timing with ready chunks and an AudioContext that
 // reports "running" even when its clock does not advance.
 function restoredWatch() {

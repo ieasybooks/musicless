@@ -339,6 +339,11 @@ video.
     hold is released, Musicless waits for 24 ms of video progress at the
     selected speed before starting the voice. Otherwise the voice can run
     ahead and repeat a syllable when the clocks are brought back into sync.
+    If the player's initial seek on the replacement is still stuck at metadata
+    after Play, Musicless waits for ready audio and a buffered, seekable target.
+    After 1.5 s in that state it retries the same position once. After another
+    3 s without progress it pauses and offers to reload. It never reloads
+    automatically or moves past the requested position.
   - iPhone Safari's `ManagedMediaSource` loads no more once about 30 s are
     buffered ahead of the playhead, and starts again only below about 10 s, so
     a video held for its next chunk with less than a whole window (about 12 s)
