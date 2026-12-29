@@ -24,7 +24,7 @@ import { StretchedPlayback } from "./stretch.js";
 const AHEAD = 4;
 const BEHIND = 4;
 const TICK_MS = 250;
-const DRIFT_LIMIT = 0.045; // re-anchor after two consecutive readings beyond this
+const DRIFT_LIMIT = 0.045; // correct after two consecutive readings beyond this
 const DRIFT_STEADY = 0.015; // correct a persistent smaller offset too
 const DRIFT_SAMPLES = 8;
 const CORRECTION_SECONDS = 10; // at most 45 ms over 10 s, or 0.45% at normal speed
@@ -649,8 +649,8 @@ export class Session {
   // much farther off than the typical offset that triggered the correction.
   steadyDrift() {
     const readings = [...this.recentDrift].sort((a, b) => a - b);
-    const mid = readings.length / 2;
-    return (readings[mid - 1] + readings[mid]) / 2;
+    const mid = Math.floor(readings.length / 2);
+    return readings.length % 2 ? readings[mid] : (readings[mid - 1] + readings[mid]) / 2;
   }
 
   // A small jump in either direction repeats or drops part of a word. Keep
@@ -924,16 +924,24 @@ export class Session {
         // A steady small offset (e.g. an anchor taken just before the audio
         // device restarted) is corrected too; single jitter spikes are not.
         this.recentDrift = [...(this.recentDrift ?? []), drift].slice(-DRIFT_SAMPLES);
-        const steady = this.recentDrift.length === DRIFT_SAMPLES &&
-          (this.recentDrift.every((d) => d > DRIFT_STEADY) || this.recentDrift.every((d) => d < -DRIFT_STEADY)) &&
-          !(performance.now() - (this.steadyAt ?? -Infinity) < 20000); // not again if it did not help
-        if (this.driftStrikes >= 2 || steady) {
-          const offset = IN_FIREFOX && this.anchor.rate === 1 && steady && this.driftStrikes < 2
-            ? this.steadyDrift() : null;
+        const consistent = this.recentDrift.every((d) => d > DRIFT_STEADY) ||
+          this.recentDrift.every((d) => d < -DRIFT_STEADY);
+        const canAdjust = now - (this.steadyAt ?? -Infinity) >= 20000;
+        const steady = this.recentDrift.length === DRIFT_SAMPLES && consistent && canAdjust;
+        // Two coarse Firefox readings can cross the limit together. Act on
+        // the second one, but do not jump if the typical error is still small.
+        const large = this.driftStrikes >= 2;
+        const offset = (large || steady) && IN_FIREFOX && this.anchor.rate === 1 && consistent
+          ? this.steadyDrift() : null;
+        const small = offset !== null && Math.abs(offset) <= DRIFT_LIMIT &&
+          (!large || this.recentDrift.slice(-2).every(d => Math.abs(d - offset) <= DRIFT_LIMIT));
+        const adjusting = this.anchor.correction && ctxTime < this.anchor.ctx;
+        const needsSync = steady || (large && !(small && adjusting));
+        if (needsSync) {
           this.driftStrikes = 0;
-          if (steady) this.steadyAt = performance.now();
+          if (steady || (small && canAdjust)) this.steadyAt = now;
           this.trace({ e: "drift", ms: Math.round(drift * 1000), steady });
-          if (offset !== null && Math.abs(offset) <= DRIFT_LIMIT) {
+          if (small && canAdjust) {
             this.correctDrift(ctxTime, expected, offset);
           } else {
             this.resync();

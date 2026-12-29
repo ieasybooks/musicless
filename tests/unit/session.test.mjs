@@ -723,11 +723,14 @@ test("Firefox cancels its post-buffer check when playback stops or stays frozen"
 
 // Replay Firefox's stepped clock against the original voice. The last
 // reading can be 53 ms off even though the middle of the group is 32 ms.
-function firefoxDrift() {
+function firefoxDrift({ fresh = false } = {}) {
   const run = firefoxStart(0.011333);
   const { session, ctx, advance, video, engine, marker } = run;
   marker.onended();
   for (const k of [1, 2]) engine.deliver({ ...chunk(k), streamId: session.workerId });
+  // The two chunk deliveries also tick the scheduler. Use a fresh
+  // playback clock when replaying a sequence from the very first tick.
+  if (fresh) video.dispatchEvent(new Event("playing"));
   const { ctx: start, media } = session.anchor;
   return { ...run, tick(error) {
     advance(250);
@@ -760,6 +763,32 @@ for (const sign of [-1, 1]) {
     assert.equal(video.playbackRate, 1);
   });
 }
+
+test("Firefox keeps the same voice through paired clock spikes during a small correction", () => {
+  for (const sign of [-1, 1]) {
+    const { session, tick } = firefoxDrift({ fresh: true });
+    const voice = session.sources.get(0);
+    // Recorded Firefox playhead errors, in blocks. The first pair is
+    // 53 and 64 ms, but the middle reading is only 43 ms.
+    const block = sign * 512 / 48000;
+    for (const n of [4, 5, 2, 3, 4, 5, 6, 6, 3, 3, 4, 4, 5, 5, 6]) tick(n * block);
+    assert.equal(session.sources.get(0), voice);
+    assert.equal(voice.playbackRate.events.length, 2, "one correction only");
+    const [[speed, start], [normal, end]] = voice.playbackRate.events;
+    assert.equal(normal, 1);
+    assert.ok(Math.abs((speed - 1) * (end - start) - 4 * block) < 1e-7);
+  }
+});
+
+test("Firefox restarts for a sudden jump or sustained errors outside the sync limit", () => {
+  for (const errors of [[80, 80], [22, 24, 22, 80, 80], [32, 32, 32, 53, 64, 64, 64]]) {
+    const { session, tick } = firefoxDrift({ fresh: true });
+    const voice = session.sources.get(0);
+    for (const ms of errors) tick(ms / 1000);
+    assert.notEqual(session.sources.get(0), voice);
+    assert.equal(session.anchor.correction, undefined);
+  }
+});
 
 test("Firefox keeps the buffering fade on the corrected clock and only counts a late start once", () => {
   for (const laterChunk of [false, true]) {
