@@ -39,7 +39,7 @@ function setAudioSession(type) {
 // takes them back.
 let released = false;
 export function releaseSafariAudio(asleep) {
-  if (!IN_SAFARI || !context || context.state !== "running") return;
+  if (!IN_SAFARI || released || !context || context.state !== "running") return;
   for (const video of document.querySelectorAll("video")) {
     // Another video still plays through it, or waits to (playback-intent.js).
     if (graphs.get(video)?.silenced && (!video.paused || (video !== asleep && video.dataset.musiclessPlaybackHeld === "1"))) return;

@@ -131,6 +131,7 @@ export class Session {
     this.lastClock = -1;
     this.lastClockChange = 0;
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
+    this.resumeClock = null; // after hidden source disposal, verify the clock before letting video advance
     this.audioRestarts = 0;
     this.restarting = false; // its frozen AudioContext is being restarted
     this.leavingGuarded = null; // when a reload out of Enhanced Security mode was asked for
@@ -184,6 +185,12 @@ export class Session {
       if (this.hiddenChoice?.stage === "hidden") this.hiddenChoice.stage = "emptied";
       this.stopAll();
       this.checkSource();
+      // No stream remains to reach the usual background sleep timer. Give up
+      // the device now, before iOS can detach it from a "running" context.
+      if (IN_SAFARI && document.hidden && this.on && this.graph) {
+        releaseSafariAudio(video);
+        this.resumeClock = {};
+      }
     };
     on("emptied", emptied);
     on("abort", () => this.stopAll());
@@ -192,7 +199,9 @@ export class Session {
     // the event reaches document's bubble listeners. Remember the choice first.
     this.onHide = () => {
       if (document.hidden && this.sourceUrl && !this.hiddenChoice) {
-        const id = this.settings.consented && this.on !== this.settings.autoStart && watchId(video);
+        // Even with default On, the discarded source can leave a play request
+        // that a touch to reveal the controls would otherwise release.
+        const id = this.settings.consented && (this.on || this.settings.autoStart) && watchId(video);
         if (id && this.sourceUrl.startsWith("blob:") && !video.ended && Number.isFinite(video.duration) && video.duration > 0) {
           this.hiddenChoice = { id, url: this.sourceUrl, duration: video.duration, on: this.on, stage: "hidden" };
         }
@@ -809,6 +818,11 @@ export class Session {
 
   // Safari: the video waits while its frozen AudioContext starts again.
   restartAudio() {
+    if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
+      this.fail("audio", "the audio clock stopped");
+      return;
+    }
+    this.audioRestarts++;
     this.ctxClock = null;
     this.restarting = true;
     this.hold();
@@ -924,7 +938,30 @@ export class Session {
     // or while the browser keeps the audio from playing (until a click).
     // A held video waits for a few seconds of audio, not to be held again at once.
     if (IN_SAFARI && this.graph.ctx.state === "closed") this.graph = routeElement(video);
-    const blocked = this.graph.ctx.state !== "running" || this.restarting;
+    const ctx = this.graph.ctx;
+    const running = ctx.state === "running" && !this.restarting;
+    // A replacement can already have its voice buffered while the old audio
+    // clock is frozen. Require movement after Play and after each restart.
+    const clock = this.resumeClock;
+    if (clock) {
+      if (!running || !playing || !audible) {
+        clock.context = null;
+      } else if (clock.context !== ctx) {
+        clock.context = ctx;
+        clock.time = ctx.currentTime;
+        clock.since = performance.now();
+        // A healthy device need not wait for the next 250 ms tick.
+        setTimeout(() => { if (this.resumeClock === clock) this.tick(); }, 40);
+      } else if (ctx.currentTime > clock.time) {
+        this.resumeClock = null;
+        this.audioRestarts = 0;
+      } else if (performance.now() - clock.since >= TICK_MS) {
+        clock.context = null;
+        this.restartAudio();
+        return;
+      }
+    }
+    const blocked = !running || (playing && audible && !!this.resumeClock);
     // Still no sound after the user's click (an audio device that stays gone,
     // a browser that refuses): fail closed, so the panel offers a way out.
     if (!blocked) this.blockedClick = null;
@@ -986,11 +1023,6 @@ export class Session {
             if (this.ctxClock?.context === this.graph.ctx && ctxTime > this.ctxClock.time) this.audioRestarts = 0;
             this.ctxClock = { context: this.graph.ctx, time: ctxTime, at: now, media: video.currentTime };
           } else if (now - this.ctxClock.at >= FROZEN_CTX_MS && video.currentTime > this.ctxClock.media + 0.25) {
-            if (this.audioRestarts >= MAX_AUDIO_RESTARTS) {
-              this.fail("audio", "the audio clock stopped");
-              return;
-            }
-            this.audioRestarts++;
             this.restartAudio();
             return;
           }

@@ -303,6 +303,7 @@ test("in Safari, sound paused in the background is let go of and taken back, and
   // Play pressed before the suspension has finished still brings the sound back.
   safari.releaseSafariAudio();
   contexts[0].state = "running";
+  safari.releaseSafariAudio(); // emptied can follow visibilitychange before suspend() settles
   safari.resumeAudio();
   assert.deepEqual(calls.splice(0), ["suspend as auto", "resume as playback"]);
 

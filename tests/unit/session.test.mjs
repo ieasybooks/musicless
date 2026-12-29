@@ -1218,7 +1218,7 @@ for (const autoStart of [true, false]) {
 }
 
 // Safari can empty a background tab and give the same video a new blob URL.
-function backgroundWatch(autoStart, { safari = true, ad = false, path = "/watch", disposeOnHide = false, playing = false } = {}) {
+function backgroundWatch(autoStart, { safari = true, ad = false, path = "/watch", disposeOnHide = false, playing = false, override = true } = {}) {
   const doc = { hidden: false };
   const player = { classList: { contains: name => ad && name === "ad-showing" } };
   const w = sessionSandbox({
@@ -1228,8 +1228,9 @@ function backgroundWatch(autoStart, { safari = true, ad = false, path = "/watch"
   const { session, video, env } = w;
   const navigate = id => Object.assign(env.location, { pathname: path, href: `https://m.youtube.com${path}?v=${id}` });
   navigate("nr5Pj6GQL2o");
-  session.toggle();
+  if (override) session.toggle();
   if (playing) {
+    if (!override) w.engine.deliver({ ...chunk(0), streamId: session.workerId });
     video.paused = false;
     video.dispatchEvent(new Event("play"));
   }
@@ -1264,6 +1265,60 @@ function backgroundWatch(autoStart, { safari = true, ad = false, path = "/watch"
     },
   };
 }
+
+test("default On drops the discarded play request before Safari can restore it", async () => {
+  const w = backgroundWatch(true, { override: false, playing: true, disposeOnHide: true });
+  const { session, video, graph, capture, engine, advance } = w;
+  const plays = [];
+  video.addEventListener("play", () => plays.push(video.currentSrc));
+  video.dispatchEvent(new Event("emptied"));
+  capture.urls.delete("blob:a");
+  session.onCaptureClosed(1);
+  session.checkSource(); // currentSrc still names the discarded source
+  await flush();
+  advance(20000);
+  session.tick();
+  assert.equal(session.failure, null, "no hidden reload error");
+  assert.deepEqual(plays, [], "visibility did not play the old source");
+  assert.equal(session.intent.held, false);
+  w.show();
+  video.dispatchEvent(new Event("emptied"));
+  w.load();
+  w.metadata();
+  video.readyState = 4;
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  graph.ctx.state = "suspended";
+  advance(8000);
+  session.tick();
+  graph.ctx.state = "running"; // revealing the controls can wake Web Audio
+  for (let i = 0; i < 3; i++) {
+    advance(250);
+    graph.ctx.currentTime += 0.25;
+    session.tick();
+    await flush();
+  }
+  assert.deepEqual(plays, []);
+  assert.equal(video.paused, true);
+  assert.equal(session.intent.wantsPlay, false);
+  assert.equal(session.status, "on");
+  assert.equal(video.muted, true);
+  await video.play();
+  await flush();
+  graph.ctx.currentTime += 0.05;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false, "one explicit Play releases the warm-up hold");
+});
+
+test("default On still restores background playback when Safari keeps the source", async () => {
+  const w = backgroundWatch(true, { override: false, playing: true });
+  w.video.paused = true;
+  w.show();
+  await flush();
+  assert.equal(w.video.paused, false);
+  assert.equal(w.video.muted, true);
+  assert.equal(w.session.intent.wantsPlay, true);
+});
 
 for (const autoStart of [true, false]) {
   for (const tab of [false, true]) {
@@ -1309,6 +1364,9 @@ for (const autoStart of [true, false]) {
       assert.equal(session.failure, null);
       if (session.on) engine.deliver({ ...chunk(0), streamId: session.workerId });
       await video.play();
+      await flush();
+      graph.ctx.currentTime += 0.05;
+      session.tick();
       await flush();
       assert.equal(video.paused, false, "Play works after recovery");
       assert.equal(video.muted, !autoStart);
@@ -1358,6 +1416,111 @@ for (const [scenario, options] of [
     assert.equal(w.graph.original.gain.value, 0);
   });
 }
+
+// Recreate the iPhone timing with ready chunks and an AudioContext that
+// reports "running" even when its clock does not advance.
+function restoredWatch() {
+  const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+  w.video.dispatchEvent(new Event("emptied"));
+  w.advance(180000);
+  w.show();
+  w.load();
+  w.video.currentTime = 46.433;
+  w.metadata();
+  w.video.readyState = 4;
+  for (const k of [3, 4]) w.engine.deliver({ ...chunk(k), streamId: w.session.workerId });
+  w.advance(8000);
+  w.session.tick();
+  return w;
+}
+
+test("Safari lets go of the audio device when hiding discards the source, before any sleep timer", () => {
+  const { env, video } = backgroundWatch(false, { disposeOnHide: true });
+  assert.equal(video.paused, true);
+  assert.equal(env.releases, 1);
+});
+
+test("Safari waits at the recovered position for a moving audio clock, even after a restart resolves", async () => {
+  const { session, video, graph, started, env, advance } = restoredWatch();
+  await video.play();
+  await flush();
+  assert.equal(video.paused, true, "a prepared chunk alone is not enough");
+  assert.equal(video.muted, true);
+  assert.equal(session.intent.held, true);
+  assert.equal(session.status, "buffering");
+  assert.equal(started.length, 0);
+  advance(250);
+  session.tick();
+  await flush();
+  assert.deepEqual(env.restarts, [false]);
+  assert.equal(video.paused, true, "resume() may resolve before the clock moves");
+  graph.ctx.currentTime += 0.05;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false, "one Play request is enough");
+  assert.equal(session.intent.held, false);
+  assert.equal(video.muted, true);
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(session.anchor.media, 46.433);
+  assert.ok(Math.abs(grid.chunkStart(3) + started[0].offset - 46.443) < 0.001, "only the normal 10 ms scheduling lead");
+});
+
+test("Safari keeps a user pause during the clock check and does not restart on a later healthy Play", async () => {
+  const { video, graph, env, session, advance } = restoredWatch();
+  await video.play();
+  await flush();
+  video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+  advance(5000);
+  session.tick();
+  graph.ctx.currentTime += 0.1;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, true);
+  assert.equal(session.intent.held, false);
+  assert.equal(env.restarts, undefined);
+  await video.play();
+  await flush();
+  graph.ctx.currentTime += 0.05;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false);
+  assert.equal(env.restarts, undefined);
+});
+
+test("Safari needs fresh clock movement after Play even if the context moved while paused", async () => {
+  const { video, graph, session, env, advance } = restoredWatch();
+  graph.ctx.currentTime += 1;
+  await video.play();
+  await flush();
+  assert.equal(video.paused, true);
+  advance(40);
+  graph.ctx.currentTime += 0.04;
+  session.tick();
+  await flush();
+  assert.equal(video.paused, false);
+  assert.equal(env.restarts, undefined);
+  video.pause();
+  await flush();
+  await video.play();
+  await flush();
+  assert.equal(video.paused, false, "ordinary pause and play does not repeat this check");
+});
+
+test("Safari never lets a restored video run silently through failed audio restarts", async () => {
+  const { video, session, env, started, advance } = restoredWatch();
+  await video.play();
+  await flush();
+  for (let i = 0; i < 10 && !session.failure; i++) {
+    advance(250);
+    session.tick();
+    await flush();
+    assert.equal(video.paused, true);
+    assert.equal(video.muted, true);
+  }
+  assert.deepEqual(env.restarts, [false, true]);
+  assert.equal(session.failure?.reason, "audio");
+  assert.equal(started.length, 0);
+});
 
 test("a capture update before Safari delivers emptied cannot release an old hold into play", async () => {
   const { video, session, advance } = backgroundWatch(false, { disposeOnHide: true, playing: true });

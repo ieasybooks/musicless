@@ -311,13 +311,14 @@ video.
     interrupts Web Audio in a background tab nor gives up the audio session
     when iOS suspends the page, so back in Safari the context can report
     `running` while its clock stays frozen, and a new context does not start
-    either; or the clock moves and nothing is heard. So in a hidden tab, a video
-    that is paused long enough, or that Musicless is off for, lets go of
-    both (`releaseSafariAudio()`: session type `auto`, context suspended) and
-    `resumeAudio()` takes them back on Play; a frozen clock found while a video
-    plays makes `session.js` hold it while `restartSafariAudio()` lets go and
-    takes them back (the second time with a new context), before failing
-    closed.
+    either. Sometimes the clock moves and nothing is heard. In a hidden tab,
+    Musicless releases the audio session and suspends the context when a video
+    stays paused, stops using removal or loses its source. Other videos that
+    still need the context keep it running. After a hidden source is discarded,
+    the replacement waits at Play until the audio clock advances and the voice
+    is ready. If the clock stays frozen, Musicless holds the video and restarts
+    audio, first with the same context and then with a new one. If both fail,
+    the video stays paused with the original sound silenced.
   - iPhone Safari's `ManagedMediaSource` loads no more once about 30 s are
     buffered ahead of the playhead, and starts again only below about 10 s, so
     a video held for its next chunk with less than a whole window (about 12 s)
