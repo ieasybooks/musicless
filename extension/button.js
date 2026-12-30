@@ -253,7 +253,7 @@ export class Button {
     if (!this.host || reelOf(this.host) || !this.notice.hidden || this.session.failure || this.session.status === "setup") return;
     const bezel = html("div", { className: "musicless-bezel" }, glyph());
     bezel.setAttribute("aria-hidden", "true");
-    bezel.dataset.on = String(this.session.on);
+    bezel.dataset.on = String(this.session.status !== "off");
     this.host.append(bezel);
     this.bezel = bezel;
     setTimeout(() => bezel.remove(), 1000); // the longest fade; with less motion it stands still until then
