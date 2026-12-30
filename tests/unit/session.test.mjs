@@ -1366,6 +1366,45 @@ test("a hidden video can keep playing, pause and still lose its source", async (
   }
 });
 
+test("a new playlist Play can replace a held Play before Safari fires emptied", async () => {
+  for (const earlyId of [true, false]) {
+    const w = backgroundWatch(false);
+    const { video, session } = w;
+    await video.play();
+    await flush();
+    session.fail("codec");
+    assert.equal(session.intent.held, true);
+    w.show();
+    if (earlyId) w.navigate("second");
+    Object.assign(video, { src: "blob:b", currentSrc: "", duration: NaN, readyState: 0, paused: true });
+    // The page-world bridge reports the new Play before the native events.
+    await video.play();
+    video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: true } }));
+    video.dispatchEvent(new Event("emptied"));
+    w.load();
+    if (!earlyId) w.navigate("second");
+    w.metadata(135);
+    await flush();
+    assert.equal(session.on, false);
+    assert.equal(video.paused, false);
+  }
+});
+
+test("a second Safari swap never starts original audio with the first replacement's Play", async () => {
+  const w = backgroundWatch(false, { disposeOnHide: true });
+  w.empty();
+  w.show();
+  w.load();
+  await w.video.play();
+  await flush();
+  assert.equal(w.session.intent.held, true);
+  w.load("blob:c");
+  w.metadata();
+  await flush();
+  assert.equal(w.video.paused, true);
+  assert.equal(w.session.intent.wantsPlay, false);
+});
+
 test("Safari holds a new Play until a late playlist ID identifies the replacement", async () => {
   for (const pause of [false, true]) {
     const w = backgroundWatch(false);

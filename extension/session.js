@@ -237,7 +237,9 @@ export class Session {
         if (this.on || this.settings.autoStart) {
           choice.on = this.on;
           choice.stage = "emptied";
-          if (!video.src || this.intent.held || (!document.hidden && video.paused)) this.intent.cancel();
+          // The page can request the next video before emptied is delivered.
+          const freshPlay = video.src && this.intent.playSource === video.src;
+          if (!freshPlay && (!video.src || this.intent.held || (!document.hidden && video.paused))) this.intent.cancel();
         } else {
           this.hiddenChoice = null;
         }
@@ -415,8 +417,9 @@ export class Session {
     // Waiting for its capture to reopen would cause a false reload dialog.
     const url = choice?.stage === "emptied" && current === choice.url && this.video.src !== current ? "" : current;
     if (url !== this.sourceUrl) {
-      // Don't release a dismissed error's Play request into the next video.
-      if (IN_SAFARI && this.failure && this.intent.held && this.intent.playSource !== this.video.src) this.intent.cancel();
+      // A request held for an error or an unidentified source belongs to that source.
+      if (IN_SAFARI && this.intent.held && (this.failure || choice?.stage === "loading") &&
+          this.intent.playSource !== this.video.src) this.intent.cancel();
       this.stopProcessing();
       this.sourceUrl = url;
       this.failure = null; // a failure belonged to the previous source
