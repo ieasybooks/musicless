@@ -10,16 +10,17 @@ function returning(videos, { beforeBack, path = "/watch?v=test", requester = vid
     replace: (url) => events.push(["navigate", url]), reload: () => events.push(["reload"]),
   };
   const navigation = load("navigation.js", { URL, location });
-  let receive;
+  let receive, seeked;
   const { controllers, openWelcome } = load("main.js", {
     CaptureBus: class {}, Engine: class {}, ...navigation, URL, location, onSettingsChanged() {},
     loadSettings: () => ({ finally() {} }), // do not start DOM scanning or the playback timers
     chrome: { runtime: { sendMessage: async () => {}, onMessage: { addListener: (handler) => { receive = handler; } } } },
+    document: { addEventListener(type, fn) { if (type === "seeked") seeked = fn; } },
     setTimeout: (fn) => scheduled.push(fn),
   }, { expose: ["controllers", "openWelcome"] });
   for (const video of videos) controllers.set(video, { video });
   if (requester) openWelcome(requester);
-  beforeBack?.(location);
+  beforeBack?.(location, () => seeked({ target: requester }));
   receive({ type: "reload" }, {}, (reply) => events.push(["reply", reply]));
   return { events, scheduled, location };
 }
@@ -47,13 +48,27 @@ test("returning to a video that YouTube emptied in its hidden tab reloads where 
 });
 
 test("Back keeps the saved position while a replacement loads, even after acknowledging", () => {
-  for (const readyState of [0, 1]) for (const early of [true, false]) {
+  for (const readyState of [0, 1, 2, 3, 4]) for (const early of [true, false]) {
     const player = video();
     const replace = () => Object.assign(player, { src: "blob:new", currentTime: 0, readyState, duration: readyState ? 200 : NaN });
     const { events, scheduled } = returning([player], { beforeBack: early ? replace : undefined });
     if (!early) replace();
     scheduled[0]();
     assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=75s"]);
+  }
+});
+
+test("a real rewind or a restored clock on a replacement wins over the saved position", () => {
+  for (const time of [0, 28.3]) {
+    const player = video();
+    const { events, scheduled } = returning([player], { beforeBack(location, seeked) {
+      location.href += "&t=35s";
+      player.src = "blob:new";
+      player.currentTime = time;
+      if (!time) seeked();
+    } });
+    scheduled[0]();
+    assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test" + (time ? "&t=28s" : "")]);
   }
 });
 
@@ -181,7 +196,7 @@ async function fromVideo(base, { read, getTab, self = { id: 99, windowId: 1 } } 
         onChanged: { addListener(fn) { changed = fn; } },
       },
       tabs: {
-        get: getTab ?? (async () => ({ id: 7 })),
+        get: getTab ?? (async id => ({ id, windowId: self.windowId, incognito: self.incognito })),
         update: async (id) => {
           if (!open) throw new Error("no such tab");
           activated.push(id);
@@ -204,6 +219,36 @@ async function fromVideo(base, { read, getTab, self = { id: 99, windowId: 1 } } 
     moveOn: () => { reachable = false; }, closeTab: () => { reachable = open = false; },
   };
 }
+
+test("a moved Safari Welcome returns to the new window's requester", async () => {
+  const self = { id: 99, windowId: 1 };
+  const targets = { "videoTab:1:false": { id: 7, frameId: 12, documentId: "doc-1" } };
+  const page = await fromVideo("safari-web-extension://test/", {
+    self, read: async () => targets, getTab: async id => ({ id, windowId: id === 7 ? 1 : 2 }),
+  });
+  self.windowId = 2;
+  targets["videoTab:2:false"] = { id: 8, frameId: 0, documentId: "doc-2" };
+  page.request(targets["videoTab:2:false"], "videoTab:2:false");
+  await flush();
+  await page.handlers.back();
+  assert.deepEqual(page.sent.map(m => m.tabId), [8]);
+  assert.deepEqual(page.activated, [8]);
+  assert.deepEqual(page.forgotten, ["videoTab:2:false"]);
+});
+
+test("Back in Safari never reloads or selects a tab in a different window", async () => {
+  for (const move of ["welcome", "requester"]) {
+    const self = { id: 99, windowId: 1 };
+    const video = { id: 7, windowId: 1 };
+    const page = await fromVideo("safari-web-extension://test/", { self, getTab: async () => video });
+    (move === "welcome" ? self : video).windowId = 2;
+    await page.handlers.back();
+    assert.deepEqual(page.sent, [], move);
+    assert.deepEqual(page.activated, [], move);
+    assert.deepEqual(page.closed, [], move);
+    assert.equal(page.elements.get("back").hidden, true);
+  }
+});
 
 test("Back in Safari ignores requests from another window or browsing mode", async () => {
   const page = await fromVideo("safari-web-extension://test/", {

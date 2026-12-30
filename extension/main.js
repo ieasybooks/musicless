@@ -236,22 +236,32 @@ onSettingsChanged(applyConsent);
 // YouTube can reuse a document and player for another video. Keep the last
 // setup request in this document alone.
 let setupTarget = null;
+function videoSource(video) {
+  return video.srcObject ?? (video.src || video.currentSrc);
+}
+
 function videoPage(video) {
   const url = new URL(location.href);
   if (url.pathname === "/watch") return { page: `/watch?v=${url.searchParams.get("v")}` };
   if (/^\/(shorts|embed|live)\/[^/]+/.test(url.pathname)) return { page: url.pathname };
   // A home or search page can reuse one element for several previews.
-  return { page: url.href, preview: video.srcObject ?? (video.src || video.currentSrc) };
+  return { page: url.href, preview: videoSource(video) };
 }
 
 function openWelcome(video) {
-  setupTarget = { video, ...videoPage(video), time: videoTime(video) };
+  setupTarget = { video, ...videoPage(video), source: videoSource(video), time: videoTime(video) };
   try {
     chrome.runtime.sendMessage({ type: "open-welcome" }).catch(() => {});
   } catch {
     // The extension was updated or removed under this page.
   }
 }
+
+// A replacement can have a picture at zero before YouTube restores the
+// clock. Once it has actually sought, zero is a valid position again.
+document.addEventListener("seeked", ({ target }) => {
+  if (target === setupTarget?.video) setupTarget.source = videoSource(target);
+}, true);
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "reload") return;
@@ -266,7 +276,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (reload) setTimeout(() => {
     if (!matches()) return;
     const { video, time } = target;
-    reloadPage(videoTime(video) ?? time);
+    const now = videoTime(video);
+    const reset = now === 0 && !video.seeking && videoSource(video) !== target.source;
+    reloadPage(reset ? time : now ?? time);
   });
   sendResponse(reload);
 });

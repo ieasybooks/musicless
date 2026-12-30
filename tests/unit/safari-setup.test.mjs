@@ -57,7 +57,7 @@ test("site access believes what Safari allows, not only what it answers", async 
 });
 
 // background.js with Safari tabs and storage; returns what it opened or focused.
-async function background({ base = SAFARI, consented = false, access = false, tabs = [], active = null, startup = false, wokenBy = null } = {}) {
+async function background({ base = SAFARI, consented = false, access = false, tabs = [], active = null, startup = false, wokenBy = null, window = null } = {}) {
   let onCreated, onInstalled, receive, failures = 0;
   const addresses = new Map(tabs.map((tab) => [tab.id, tab.url]));
   let activeTab = active, opens = 100, now = 1_000_000;
@@ -69,6 +69,7 @@ async function background({ base = SAFARI, consented = false, access = false, ta
         onInstalled: { addListener: (fn) => { onInstalled = fn; } }, onMessage: { addListener: (fn) => { receive = fn; } },
       },
       permissions: { contains: async () => access },
+      windows: { getLastFocused: async () => window },
       storage: {
         sync: { get: async () => ({ consented }) },
         session: {
@@ -135,6 +136,20 @@ test("a private Safari video opens setup in its own window even with a regular W
   const reuse = await background({ tabs: [sameId, other, local] });
   await reuse.request(request);
   assert.deepEqual(reuse.opened, [["focus", 6]]);
+});
+
+test("Safari startup in Private Browsing ignores a hidden regular Welcome", async () => {
+  const url = SAFARI + "welcome.html";
+  const window = { id: 4, incognito: true };
+  for (const active of [false, true]) {
+    const tabs = [{ id: 3, windowId: 1, incognito: false, url, active }];
+    const env = await background({ tabs, window, startup: true });
+    assert.deepEqual(env.opened, [["create", url, 4]]);
+    assert.equal(env.session.nudgeAfter, undefined, "startup leaves the companion app's reminder available");
+  }
+  const local = { id: 6, windowId: 4, incognito: true, url, active: true };
+  const shown = await background({ tabs: [local], window, startup: true });
+  assert.deepEqual(shown.opened, []);
 });
 
 test("Safari also keeps setup reminders in the window that opened the tab", async () => {

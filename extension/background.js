@@ -2,21 +2,26 @@
 // for it before the first run ("Turn on Musicless"), focusing the page if it is
 // already open. The tab and document that asked are kept for "Back to the video".
 // Tabs that were open before need a reload before Musicless can work in them.
-async function openWelcome(requester) {
+async function openWelcome(requester, reminder = false) {
   const url = chrome.runtime.getURL("welcome.html");
-  // Safari can report an active Welcome in a hidden regular window
-  // while the user is watching in Private Browsing.
-  const from = IN_SAFARI && requester;
-  const tabs = await chrome.tabs.query({ url });
-  const tab = from
-    ? tabs.find(t => t.windowId === from.windowId && !!t.incognito === !!from.incognito)
-    : tabs[0];
-  if (!tab) {
-    await chrome.tabs.create(from ? { url, windowId: from.windowId } : { url });
-    return;
+  // At Safari startup there may be no new tab. Ask for the front window
+  // without its tabs, since looking up a site's tab can prompt for access.
+  let from = IN_SAFARI && requester;
+  if (IN_SAFARI && !from) {
+    const front = await chrome.windows?.getLastFocused?.().catch(() => null);
+    if (front) from = { windowId: front.id, incognito: front.incognito };
   }
-  await chrome.tabs.update(tab.id, { active: true });
-  if (!from) await chrome.windows?.update?.(tab.windowId, { focused: true });
+  const tabs = await chrome.tabs.query(IN_SAFARI && !from ? { url, lastFocusedWindow: true } : { url });
+  if (reminder && tabs.some(t => t.id === requester?.id || t.id === requester?.openerTabId)) return false;
+  const local = from ? tabs.filter(t => t.windowId === from.windowId && !!t.incognito === !!from.incognito) : tabs;
+  if (reminder && local.some(t => t.active)) return false;
+  if (local.length) {
+    await chrome.tabs.update(local[0].id, { active: true });
+    if (!IN_SAFARI) await chrome.windows?.update?.(local[0].windowId, { focused: true });
+  } else {
+    await chrome.tabs.create(from ? { url, windowId: from.windowId } : { url });
+  }
+  return true;
 }
 
 // Safari asks the user to allow each website, so Musicless is ready there only
@@ -45,14 +50,7 @@ const NUDGE_LIMIT_MS = 60 * 60 * 1000;
 async function nudge(tab) {
   const { nudgeAfter = 0, nudgeWait = NUDGE_AGAIN_MS } = await chrome.storage.session.get(["nudgeAfter", "nudgeWait"]);
   if (Date.now() < nudgeAfter || await readyInSafari()) return;
-  // Only the extension's own pages are looked up: asking Safari about a
-  // YouTube tab would make it ask the user for YouTube.
-  const welcome = await chrome.tabs.query({ url: chrome.runtime.getURL("welcome.html") });
-  const inFront = ({ id, active, windowId, incognito }) =>
-    id === tab?.id || id === tab?.openerTabId ||
-    (active && (!tab || (windowId === tab.windowId && !!incognito === !!tab.incognito)));
-  if (welcome.some(inFront)) return;
-  await openWelcome(tab);
+  if (!await openWelcome(tab, true)) return;
   if (tab) await chrome.storage.session.set({ nudgeAfter: Date.now() + nudgeWait, nudgeWait: Math.min(nudgeWait * 2, NUDGE_LIMIT_MS) });
 }
 // A new tab gets its address a moment later, and a starting Safari its window.
