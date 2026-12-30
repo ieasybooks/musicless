@@ -194,6 +194,9 @@ export class Session {
       this.resync({ transition: true });
     });
     on("playing", () => {
+      // A seek can finish buffering before its speech is ready. Hold now
+      // instead of letting the picture advance until the next 250 ms tick.
+      if (this.attached && !video.paused && this.bufferedAhead() === 0) return this.tick();
       // Play can already have scheduled the first word. A second start a
       // few ms later mixes two offsets during the fade. Waiting clears the
       // anchor, so genuine buffering still starts a new voice.

@@ -198,6 +198,24 @@ test("a jump four chunks ahead and back can use the audio already prepared", () 
   jump(16);
 });
 
+test("after an uncached seek the picture waits for speech as soon as playback resumes", async () => {
+  const { session, video, engine } = sessionSandbox();
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  await flush();
+  Object.assign(video, { seeking: true, readyState: 1, currentTime: 150 });
+  video.dispatchEvent(new Event("seeking"));
+  video.dispatchEvent(new Event("waiting"));
+  assert.equal(video.paused, false, "the site can buffer the seek");
+  Object.assign(video, { seeking: false, readyState: 4 });
+  video.dispatchEvent(new Event("seeked"));
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(video.paused, true, "held before the next timer tick");
+  assert.equal(session.intent.wantsPlay, true);
+  engine.deliver({ ...chunk(grid.chunkIndex(150)), streamId: session.workerId });
+  await flush();
+  assert.equal(video.paused, false);
+});
+
 test("a closed stream for the source still playing holds the video, then fails closed", () => {
   const { session, capture, advance } = sessionSandbox();
   assert.equal(session.attached, true);
