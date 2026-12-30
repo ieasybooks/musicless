@@ -1298,7 +1298,8 @@ export class Session {
         }
       }
     }
-    if (this.pendingSeek && needed && this.anchor) this.pendingSeek = false;
+    // A queued pause or waiting event can discard the first anchor before the picture moves.
+    if (this.pendingSeek && needed && this.anchor && time > this.anchor.media) this.pendingSeek = false;
     this.update();
   }
 

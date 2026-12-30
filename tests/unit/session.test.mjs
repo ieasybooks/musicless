@@ -2225,7 +2225,8 @@ test("Safari play and playing share one voice even if the picture moves between 
 
 // On iPhone the picture can still stall after a rewind, even if the user
 // paused during processing and waited several seconds before pressing Play.
-for (const [pause, stall, firstCheck] of [
+for (const [pause, stall, firstCheck, hold = 700] of [
+  ["queued pause", 76, 100, 30], ["waiting", 76, 100, 200],
   ["automatic", 74, 210], ["automatic", 76, 70],
   ["before seeked", 76, 19], ["before seeked", 91, 123], ["after seeked", 76, 70],
 ]) {
@@ -2234,18 +2235,19 @@ for (const [pause, stall, firstCheck] of [
     deliver(5); // the next chunk is cached, the one containing 56.2 s is not
     Object.assign(video, { currentTime: 56.2, seeking: true });
     video.dispatchEvent(new Event("seeking"));
-    await flush();
+    // With a short hold, the browser delivers its pause after release.
+    if (pause !== "queued pause") await flush();
     assert.ok(video.paused && session.intent.held);
     const pauseWhileHeld = () => video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
     if (pause === "before seeked") pauseWhileHeld();
     video.seeking = false;
     video.dispatchEvent(new Event("seeked"));
     if (pause === "after seeked") pauseWhileHeld();
-    advance(700);
-    graph.ctx.currentTime = 0.7;
+    advance(hold);
+    graph.ctx.currentTime = hold / 1000;
     deliver(4);
     await flush();
-    if (pause !== "automatic") {
+    if (pause === "before seeked" || pause === "after seeked") {
       advance(5500);
       graph.ctx.currentTime = 6.2;
       session.tick();
@@ -2254,6 +2256,7 @@ for (const [pause, stall, firstCheck] of [
       await video.play();
       await flush();
     }
+    if (pause === "waiting") video.dispatchEvent(new Event("waiting"));
     video.dispatchEvent(new Event("playing"));
     assert.equal(video.paused, false);
     const start = graph.ctx.currentTime * 1000;
@@ -2272,6 +2275,7 @@ for (const [pause, stall, firstCheck] of [
       assert.ok(Math.abs(position() - before) < 0.001, "speech must not jump back");
     }
     assert.ok(Math.abs(position() - video.currentTime) < 0.005);
+    assert.equal(session.pendingSeek, false, "the next Play is no longer a seek");
   });
 }
 
