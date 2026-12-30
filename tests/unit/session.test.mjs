@@ -355,6 +355,17 @@ test("Safari: a first chunk that is not there after 4 s in Enhanced Security mod
   assert.equal(reloads.length, 0, "an embedded player's own reload would not leave that mode");
 });
 
+test("a refused Safari reload belongs to the source that requested it", async () => {
+  const { session, video, env } = sessionSandbox({ safari: true, streams: { "blob:a": 1, "blob:b": 2 }, reloadsTab: false });
+  session.leaveGuarded();
+  env.settings.autoStart = false;
+  video.currentSrc = video.src = "blob:b";
+  session.checkSource();
+  session.turnOn();
+  await flush();
+  assert.equal(session.failure, null);
+});
+
 test("Safari never automatically reloads a video that would return with its original sound", async () => {
   const w = sessionSandbox({ safari: true, settings: { autoStart: false }, slowScripts: true });
   const { session, video, env } = w;
@@ -1481,6 +1492,28 @@ test("a tap during Safari metadata verification changes the displayed choice wit
     assert.equal(graph.original.gain.value, autoStart ? 0 : 1);
     assert.equal(video.paused, true);
     assert.equal(session.intent.wantsPlay, false);
+  }
+});
+
+test("Safari remembers Play during a restore error until the user decides about original sound", async () => {
+  for (const action of ["before metadata", "after metadata", "cancelled"]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { video, session } = w;
+    w.empty();
+    w.show();
+    w.load();
+    session.fail("codec");
+    await video.play();
+    await flush();
+    if (action === "cancelled") video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+    if (action !== "before metadata") w.metadata();
+    assert.equal(video.paused, true);
+    assert.equal(video.muted, true);
+    session.turnOff();
+    if (action === "before metadata") w.metadata();
+    await flush();
+    assert.equal(video.paused, action === "cancelled", action);
+    assert.equal(video.muted, false);
   }
 });
 
