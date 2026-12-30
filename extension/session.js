@@ -147,6 +147,7 @@ export class Session {
     this.lastClock = -1;
     this.lastClockChange = 0;
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
+    this.pendingSeek = false; // Safari has not started the voice at the new position yet
     this.restoreSeek = null; // the player's initial seek on a restored Safari watch video
     this.resumeClock = null; // after hidden source disposal, verify the clock before letting video advance
     this.pictureWait = null; // then wait for the picture before starting the voice
@@ -179,6 +180,7 @@ export class Session {
           this.restoreSeek = null;
         }
       }
+      this.pendingSeek = false;
       this.cancelPictureWait();
       this.stopAll();
       this.requested = null; // the current chunk is needed from the new position
@@ -190,8 +192,11 @@ export class Session {
       // A restored seek may finish after Play. Check the picture now,
       // before the next 250 ms tick can miss the beginning of a word.
       if (restored && this.resumeClock && this.intent.wantsPlay) return this.tick();
+      // The picture can stall on the first Play even if the user paused
+      // while waiting for speech. Keep the correction separate from Play intent.
+      this.pendingSeek = IN_SAFARI && this.attached && !this.resumeClock;
       this.preparePlayback();
-      this.resync({ transition: true });
+      this.resync();
     });
     on("playing", () => {
       // A seek can finish buffering before its speech is ready. Hold now
@@ -438,6 +443,7 @@ export class Session {
 
   // Stop separating (the stream, scheduled audio and chunks); keeps on/off and routing.
   stopProcessing() {
+    this.pendingSeek = false;
     this.restoreSeek = null;
     this.cancelPictureWait();
     this.detach();
@@ -783,7 +789,7 @@ export class Session {
     const context = this.graph.ctx;
     const now = context.currentTime;
     this.anchor = { context, ctx: now + (resume && !tail ? SCHEDULE_LEAD : 0), media, rate };
-    if (IN_SAFARI && transition) this.anchor.transitionStart = now;
+    if (IN_SAFARI && (transition || this.pendingSeek)) this.anchor.transitionStart = now;
     this.scheduleFrom(media, restored || tail > 0);
     if (resume && this.sources.has(chunkIndex(media))) this.measureStart(this.anchor);
   }
@@ -1292,6 +1298,7 @@ export class Session {
         }
       }
     }
+    if (this.pendingSeek && needed && this.anchor) this.pendingSeek = false;
     this.update();
   }
 

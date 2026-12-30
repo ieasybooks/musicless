@@ -2223,6 +2223,58 @@ test("Safari play and playing share one voice even if the picture moves between 
   assert.notEqual(session.sources.get(k), first);
 });
 
+// On iPhone the picture can still stall after a rewind, even if the user
+// paused during processing and waited several seconds before pressing Play.
+for (const [pause, stall, firstCheck] of [
+  ["automatic", 74, 210], ["automatic", 76, 70],
+  ["before seeked", 76, 19], ["before seeked", 91, 123], ["after seeked", 76, 70],
+]) {
+  test(`Safari keeps the seek correction on a ${stall} ms stall (${pause})`, async () => {
+    const { video, session, graph, advance, deliver } = safariChunks(112.6);
+    deliver(5); // the next chunk is cached, the one containing 56.2 s is not
+    Object.assign(video, { currentTime: 56.2, seeking: true });
+    video.dispatchEvent(new Event("seeking"));
+    await flush();
+    assert.ok(video.paused && session.intent.held);
+    const pauseWhileHeld = () => video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+    if (pause === "before seeked") pauseWhileHeld();
+    video.seeking = false;
+    video.dispatchEvent(new Event("seeked"));
+    if (pause === "after seeked") pauseWhileHeld();
+    advance(700);
+    graph.ctx.currentTime = 0.7;
+    deliver(4);
+    await flush();
+    if (pause !== "automatic") {
+      advance(5500);
+      graph.ctx.currentTime = 6.2;
+      session.tick();
+      assert.ok(video.paused && !session.intent.wantsPlay);
+      assert.equal(session.sources.size, 0, "silent until Play");
+      await video.play();
+      await flush();
+    }
+    video.dispatchEvent(new Event("playing"));
+    assert.equal(video.paused, false);
+    const start = graph.ctx.currentTime * 1000;
+    const position = () => {
+      const { ctx, media, correction, rate } = session.anchor;
+      const dt = graph.ctx.currentTime - ctx;
+      return media + dt * (dt < 0 && correction ? correction : rate);
+    };
+    assert.ok(Math.abs(position() - 56.2) < 0.001);
+    for (let ms = firstCheck; ms < 4600; ms += 250) {
+      advance(ms === firstCheck ? ms : 250);
+      graph.ctx.currentTime = (start + ms) / 1000;
+      video.currentTime = 56.2 + Math.max(0, ms - stall) / 1000;
+      const before = position();
+      session.tick();
+      assert.ok(Math.abs(position() - before) < 0.001, "speech must not jump back");
+    }
+    assert.ok(Math.abs(position() - video.currentTime) < 0.005);
+  });
+}
+
 // Samples from the iPhone. The picture can stop a second time, several
 // hundred milliseconds after the new speed has taken effect.
 for (const [action, rate, samples] of [
