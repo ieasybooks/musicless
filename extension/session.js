@@ -395,8 +395,8 @@ export class Session {
     // Waiting for its capture to reopen would cause a false reload dialog.
     const url = choice?.stage === "emptied" && current === choice.url && this.video.src !== current ? "" : current;
     if (url !== this.sourceUrl) {
-      // Don't release a dismissed error's Play request into the next video.
-      if (IN_SAFARI && this.failure && this.intent.held && this.intent.playSource !== this.video.src) this.intent.cancel();
+      // A Play held for audio or an error belongs to the video that requested it.
+      if (IN_SAFARI && this.intent.held && this.intent.playSource !== this.video.src) this.intent.cancel();
       this.stopProcessing();
       this.sourceUrl = url;
       this.failure = null; // a failure belonged to the previous source

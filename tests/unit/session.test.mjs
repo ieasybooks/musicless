@@ -1496,6 +1496,36 @@ test("a tap during Safari metadata verification changes the displayed choice wit
   }
 });
 
+test("Safari never carries a Play waiting for speech into the next video", async () => {
+  for (const fresh of [false, true]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { video, session } = w;
+    w.empty();
+    w.show();
+    w.load();
+    w.metadata();
+    video.readyState = 4;
+    await video.play();
+    await flush();
+    assert.equal(session.failure, null);
+    assert.equal(session.intent.held, true);
+    assert.equal(session.intent.wantsPlay, true);
+
+    w.navigate("second");
+    if (fresh) {
+      video.src = "blob:c";
+      await video.play();
+      video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: true } }));
+    }
+    w.load("blob:c");
+    w.metadata(135);
+    await flush();
+    assert.equal(session.on, false);
+    assert.equal(video.paused, !fresh);
+    assert.equal(session.intent.wantsPlay, fresh);
+  }
+});
+
 test("Safari never releases an error's Play request into a replacement or automatic fallback", async () => {
   for (const change of ["before metadata", "after metadata", "shorter", "another video"]) {
     const w = backgroundWatch(false, { disposeOnHide: true });
