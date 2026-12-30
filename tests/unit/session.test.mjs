@@ -1447,6 +1447,34 @@ test("a Play after Safari emptied the player waits for a different playlist item
   }
 });
 
+test("a Play between Safari sources only applies to the first replacement", async () => {
+  for (const failure of [false, true]) for (const fresh of [false, true]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { video, session } = w;
+    w.empty();
+    w.show();
+    await video.play();
+    await flush();
+    w.load();
+    if (failure) session.fail("codec");
+    assert.equal(session.intent.held, true);
+    assert.equal(session.intent.wantsPlay, true);
+
+    w.empty();
+    if (fresh) {
+      await video.play();
+      await flush();
+    }
+    w.load("blob:c");
+    w.navigate("second");
+    w.metadata(135);
+    await flush();
+    assert.equal(session.on, false);
+    assert.equal(video.paused, !fresh);
+    assert.equal(session.intent.wantsPlay, fresh);
+  }
+});
+
 test("a second Safari swap never starts original audio with the first replacement's Play", async () => {
   const w = backgroundWatch(false, { disposeOnHide: true });
   w.empty();
@@ -1812,6 +1840,36 @@ test("a tap during Safari metadata verification changes the displayed choice wit
     assert.equal(graph.original.gain.value, autoStart ? 0 : 1);
     assert.equal(video.paused, true);
     assert.equal(session.intent.wantsPlay, false);
+  }
+});
+
+test("Safari never carries a Play waiting for speech into the next video", async () => {
+  for (const fresh of [false, true]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { video, session } = w;
+    w.empty();
+    w.show();
+    w.load();
+    w.metadata();
+    video.readyState = 4;
+    await video.play();
+    await flush();
+    assert.equal(session.failure, null);
+    assert.equal(session.intent.held, true);
+    assert.equal(session.intent.wantsPlay, true);
+
+    w.navigate("second");
+    if (fresh) {
+      video.src = "blob:c";
+      await video.play();
+      video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: true } }));
+    }
+    w.load("blob:c");
+    w.metadata(135);
+    await flush();
+    assert.equal(session.on, false);
+    assert.equal(video.paused, !fresh);
+    assert.equal(session.intent.wantsPlay, fresh);
   }
 });
 

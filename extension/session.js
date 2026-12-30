@@ -419,9 +419,12 @@ export class Session {
     // Waiting for its capture to reopen would cause a false reload dialog.
     const url = choice && current === choice.url && this.video.src !== current ? "" : current;
     if (url !== this.sourceUrl) {
-      // A request held for an error or an unidentified source belongs to that source.
-      if (IN_SAFARI && this.intent.held && (this.failure || choice?.stage === "loading") &&
-          this.intent.playSource !== this.video.src) this.intent.cancel();
+      if (choice?.stage === "emptied") {
+        // A Play between sources belongs to the first replacement only.
+        if (this.intent.playSource === "") this.intent.playSource = url;
+      } else if (IN_SAFARI && this.intent.held && this.intent.playSource !== this.video.src) {
+        this.intent.cancel();
+      }
       this.stopProcessing();
       this.sourceUrl = url;
       this.failure = null; // a failure belonged to the previous source
