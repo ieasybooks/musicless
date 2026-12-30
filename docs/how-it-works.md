@@ -360,7 +360,10 @@ video.
     without a JIT and Musicless cannot remove music in time. If a video's first
     chunk is still missing after 4 s and a short loop runs at interpreter speed
     (`script-speed.js`), the page asks the background page to reload its tab
-    (`tabs.reload`), which leaves that mode. Once per tab in 5 min: a page still
+    (`tabs.reload`), which leaves that mode. With removal off by default, the
+    video stays paused instead. The dialog warns that reloading can restore
+    the original sound and that removal will need to be turned on again.
+    Automatic reloads happen once per tab in 5 min. A page still
     that slow after its reload (Lockdown Mode slows every page), or whose reload
     has not come within 5 s, fails closed with **Reload page**. A player embedded
     in another site goes straight to that button, which reloads the whole tab:

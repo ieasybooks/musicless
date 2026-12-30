@@ -355,6 +355,36 @@ test("Safari: a first chunk that is not there after 4 s in Enhanced Security mod
   assert.equal(reloads.length, 0, "an embedded player's own reload would not leave that mode");
 });
 
+test("a refused Safari reload belongs to the source that requested it", async () => {
+  const { session, video, env } = sessionSandbox({ safari: true, streams: { "blob:a": 1, "blob:b": 2 }, reloadsTab: false });
+  session.leaveGuarded();
+  env.settings.autoStart = false;
+  video.currentSrc = video.src = "blob:b";
+  session.checkSource();
+  session.turnOn();
+  await flush();
+  assert.equal(session.failure, null);
+});
+
+test("Safari never automatically reloads a video that would return with its original sound", async () => {
+  const w = sessionSandbox({ safari: true, settings: { autoStart: false }, slowScripts: true });
+  const { session, video, env } = w;
+  session.toggle();
+  w.advance(4500);
+  session.tick();
+  await flush();
+  assert.equal(env.messages, undefined);
+  assert.equal(session.failure?.message, "failure_guarded_manual");
+  assert.equal(session.failure.action, "reload");
+  await video.play();
+  await flush();
+  assert.equal(video.paused, true);
+  assert.equal(video.muted, true);
+  assert.equal(env.settings.autoStart, false);
+  session.retry();
+  assert.deepEqual(plain(env.messages), [{ type: "leave-enhanced-security", asked: true }]);
+});
+
 test("Safari: in Enhanced Security mode, a tab the background page will not load again fails at once, with Reload page", async () => {
   const { session, env, advance } = sessionSandbox({ safari: true, slowScripts: true, reloadsTab: false });
   advance(4500);
@@ -1412,6 +1442,7 @@ for (const [scenario, options] of [
     if (options.interrupted) w.load("blob:c");
     if (options.lateNavigation) w.navigate("ZK3O402wf1c");
     w.metadata(options.duration, options.showingAd);
+    w.video.dispatchEvent(new Event("canplay"));
     w.show();
     assert.equal(w.session.on, true);
     assert.equal(w.graph.original.gain.value, 0);
@@ -1464,6 +1495,130 @@ test("a tap during Safari metadata verification changes the displayed choice wit
     assert.equal(session.intent.wantsPlay, false);
   }
 });
+
+test("Safari never carries a Play waiting for speech into the next video", async () => {
+  for (const fresh of [false, true]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { video, session } = w;
+    w.empty();
+    w.show();
+    w.load();
+    w.metadata();
+    video.readyState = 4;
+    await video.play();
+    await flush();
+    assert.equal(session.failure, null);
+    assert.equal(session.intent.held, true);
+    assert.equal(session.intent.wantsPlay, true);
+
+    w.navigate("second");
+    if (fresh) {
+      video.src = "blob:c";
+      await video.play();
+      video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: true } }));
+    }
+    w.load("blob:c");
+    w.metadata(135);
+    await flush();
+    assert.equal(session.on, false);
+    assert.equal(video.paused, !fresh);
+    assert.equal(session.intent.wantsPlay, fresh);
+  }
+});
+
+test("Safari never releases an error's Play request into a replacement or automatic fallback", async () => {
+  for (const change of ["before metadata", "after metadata", "shorter", "another video"]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { session, video } = w;
+    w.empty();
+    w.show();
+    w.load();
+    if (change === "after metadata") w.metadata();
+    session.fail("codec");
+    await video.play();
+    await flush();
+    assert.equal(session.intent.wantsPlay, true);
+    if (change === "another video") w.navigate("second");
+    if (change.endsWith("metadata")) w.load("blob:c");
+    w.metadata(change === "shorter" ? 15 : 200);
+    await flush();
+    assert.equal(video.paused, true, change);
+    assert.equal(session.intent.wantsPlay, false, change);
+  }
+});
+
+test("Safari can report an infinite duration before the restored watch video's real length", async () => {
+  for (const autoStart of [false, true]) {
+    const w = backgroundWatch(autoStart, { disposeOnHide: true });
+    const { session, video } = w;
+    w.empty();
+    w.show();
+    w.load();
+    await video.play();
+    await flush();
+    w.metadata(Infinity);
+    assert.equal(video.paused, true);
+    assert.equal(video.muted, true);
+    video.duration = 200;
+    video.dispatchEvent(new Event("durationchange"));
+    assert.equal(session.on, !autoStart);
+    assert.equal(video.muted, !autoStart);
+    assert.equal(video.paused, true);
+  }
+});
+
+test("Safari remembers Play during a restore error until the user decides about original sound", async () => {
+  for (const action of ["before metadata", "after metadata", "cancelled"]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { video, session } = w;
+    w.empty();
+    w.show();
+    w.load();
+    session.fail("codec");
+    await video.play();
+    await flush();
+    if (action === "cancelled") video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+    if (action !== "before metadata") w.metadata();
+    assert.equal(video.paused, true);
+    assert.equal(video.muted, true);
+    session.turnOff();
+    if (action === "before metadata") w.metadata();
+    await flush();
+    assert.equal(video.paused, action === "cancelled", action);
+    assert.equal(video.muted, false);
+  }
+});
+
+for (const failure of ["missed", "codec"]) {
+  test(`Safari keeps playback paused if restoration fails before metadata (${failure})`, async () => {
+    const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
+    const { video, session, engine } = w;
+    w.empty();
+    w.show();
+    if (failure === "missed") w.capture.urls.delete("blob:b");
+    w.load();
+    if (failure === "missed") {
+      w.advance(2100);
+      session.tick();
+    } else {
+      engine.deliver({ type: "unsupported", reason: "codec", streamId: session.workerId });
+    }
+    assert.equal(session.failure?.reason, failure);
+    if (failure === "missed") session.tick(); // another tick can precede metadata
+    assert.equal(session.intent.held, true);
+    w.metadata();
+    video.readyState = 4;
+    await video.play();
+    await flush();
+    assert.equal(session.status, "failed");
+    assert.equal(video.paused, true, "Play alone cannot advance a silent video");
+    assert.equal(video.muted, true);
+    session.turnOff();
+    await flush();
+    assert.equal(video.paused, false, "Play original sound still works");
+    assert.equal(video.muted, false);
+  });
+}
 
 test("Safari resumes Web Audio on a restored Play request before the native event, never for a canceled start", async () => {
   const w = backgroundWatch(false, { disposeOnHide: true, playing: true });
