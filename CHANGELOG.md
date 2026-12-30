@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Musicless for Safari on Mac, iPhone and iPad, as an app for macOS, iOS and
-  iPadOS in English and Arabic. iPhone and iPad need version 26.2 or later.
+- Musicless for Safari is available in English and Arabic on macOS 26.0
+  or later, iOS 26.2 or later and iPadOS 26.2 or later.
 - Press Alt+M (Option+M on a Mac) to remove or restore music in the visible
   video. The shortcut appears in the player button's tooltip and stays
   inactive while you type.
@@ -29,14 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Musicless uses less CPU time to prepare audio for the model and turn the
   result back into sound.
-- Musicless keeps more of the audio you just heard ready so you can jump
-  back farther without waiting for it to be processed again.
-- Player animations respect your device's reduced motion setting.
+- Musicless keeps more recently played audio and prepares less audio ahead.
+  You can jump back farther without waiting for it to be processed again.
+- The Musicless button in the corner and the Play button in the center
+  respect your device's reduced motion setting.
 
 ### Fixed
 
-- Returning to the same video in Safari keeps your music removal choice
-  when YouTube replaces the video source. Playback waits for speech to be ready.
+- When you return to a YouTube watch page in Safari, Musicless remembers
+  your choice if YouTube reloads the same video. With removal on, playback
+  waits for speech to be ready.
 - In Firefox, speech is less likely to skip or repeat after buffering.
 - When a video changes audio format, seeking back uses the right format for
   that part of the video. A cancelled seek can no longer cause a false
@@ -49,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Videos whose picture lasts slightly longer than the sound can finish
   without getting stuck just before the end.
 - Back to the video returns to the player that opened setup and leaves a
-  different video alone. Rewinding to the start no longer restores an old position.
+  different video alone. It keeps your place while the video loads or an
+  ad plays, and respects a rewind to the start.
 - If your browser cannot save a setting during setup or in the popup,
   Musicless lets you know so you can try again.
 - On phones, the buttons in the recovery dialog take taps on YouTube’s mobile
