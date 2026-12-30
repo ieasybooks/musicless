@@ -1,3 +1,10 @@
+// A new source starts at zero before it has a clock. An ad's clock belongs
+// to a different video. Neither should erase the saved watch position.
+export function videoTime(video) {
+  if (video.readyState === 0 || video.closest(".ad-showing, .ad-interrupting")) return;
+  return video.currentTime;
+}
+
 // Reload the page; a YouTube watch page keeps its position.
 export function reloadPage(time) {
   if (/^(www|m)\.youtube\.com$/.test(location.hostname) && location.pathname === "/watch") {

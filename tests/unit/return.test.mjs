@@ -3,16 +3,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { flush, load, plain } from "./sandbox.mjs";
 
-function returning(videos, { beforeBack, requester = videos.at(-1) } = {}) {
+function returning(videos, { beforeBack, path = "/watch?v=test", requester = videos.at(-1) } = {}) {
   const events = [], scheduled = [];
   const location = {
-    hostname: "www.youtube.com", pathname: "/watch", href: "https://www.youtube.com/watch?v=test",
+    hostname: "www.youtube.com", pathname: path.split("?")[0], href: `https://www.youtube.com${path}`,
     replace: (url) => events.push(["navigate", url]), reload: () => events.push(["reload"]),
   };
-  const { reloadPage } = load("navigation.js", { URL, location });
+  const navigation = load("navigation.js", { URL, location });
   let receive;
   const { controllers, openWelcome } = load("main.js", {
-    CaptureBus: class {}, Engine: class {}, reloadPage, URL, location, onSettingsChanged() {},
+    CaptureBus: class {}, Engine: class {}, ...navigation, URL, location, onSettingsChanged() {},
     loadSettings: () => ({ finally() {} }), // do not start DOM scanning or the playback timers
     chrome: { runtime: { sendMessage: async () => {}, onMessage: { addListener: (handler) => { receive = handler; } } } },
     setTimeout: (fn) => scheduled.push(fn),
@@ -25,7 +25,7 @@ function returning(videos, { beforeBack, requester = videos.at(-1) } = {}) {
 }
 
 const video = (visible = true, currentTime = 75.6) => ({
-  currentTime, muted: true, duration: 200, src: "blob:video", currentSrc: "blob:video",
+  currentTime, muted: true, readyState: 4, duration: 200, closest: () => null, src: "blob:video", currentSrc: "blob:video",
   getBoundingClientRect: () => ({ width: visible ? 640 : 0, height: visible ? 360 : 0 }),
 });
 
@@ -40,10 +40,42 @@ test("returning queues a position-preserving reload before missed capture is dis
 test("returning to a video that YouTube emptied in its hidden tab reloads where it was when setup opened", () => {
   const player = video(true, 42.3);
   const { events, scheduled } = returning([player], {
-    beforeBack: () => Object.assign(player, { currentTime: 0, src: "", duration: NaN }),
+    beforeBack: () => Object.assign(player, { currentTime: 0, src: "", duration: NaN, readyState: 0 }),
   });
   scheduled[0]();
   assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=42s"]);
+});
+
+test("Back keeps the saved position until the new source has metadata, even after acknowledging", () => {
+  for (const early of [true, false]) {
+    const player = video();
+    const replace = () => Object.assign(player, { src: "blob:new", currentTime: 0, readyState: 0, duration: NaN });
+    const { events, scheduled } = returning([player], { beforeBack: early ? replace : undefined });
+    if (!early) replace();
+    scheduled[0]();
+    assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=75s"]);
+  }
+});
+
+test("Back never takes the watch position from an ad", () => {
+  for (const ad of ["ad-showing", "ad-interrupting"]) {
+    const player = video();
+    const { events, scheduled } = returning([player], { beforeBack() {
+      player.currentTime = 3;
+      player.closest = selector => selector.includes("." + ad) ? player : null;
+    } });
+    scheduled[0]();
+    assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=75s"]);
+  }
+});
+
+test("Back leaves a different preview in the same home page player alone", () => {
+  const player = video();
+  const { events, scheduled } = returning([player], { path: "/", beforeBack() {
+    player.src = player.currentSrc = "blob:preview2";
+  } });
+  assert.deepEqual(events, [["reply", false]]);
+  assert.equal(scheduled.length, 0);
 });
 
 test("Back follows the requesting player, even with another visible video", () => {

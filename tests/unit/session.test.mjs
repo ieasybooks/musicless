@@ -15,6 +15,7 @@ class Video extends EventTarget {
       seeking: false, readyState: 4, volume: 1, muted: false, playbackRate: 1, preservesPitch: true, dataset: {},
     }, props);
   }
+  closest() { return null; }
   // Like a browser, the events come after the call returns.
   pause() {
     if (this.paused) return;
@@ -1070,6 +1071,14 @@ test("chunks kept from an earlier worker play only once the new one has checked 
   assert.equal(session.intent.held, false, "chunk 0 plays");
   assert.equal(session.chunks.has(1), false);
   assert.equal(engine.wants().at(-1).chunks[0].k, 1, "chunk 1 is made again");
+});
+
+test("a reload before metadata preserves the watch link's timestamp", () => {
+  const w = sessionSandbox({ video: { readyState: 0, duration: NaN, currentTime: 0 } });
+  w.env.location.href += "&t=1200s";
+  w.session.fail("uncaptured");
+  w.session.retry();
+  assert.deepEqual(w.reloads, ["reload"]);
 });
 
 test("Retry reloads the page for failures only a reload can help, keeping a watch page's position", () => {

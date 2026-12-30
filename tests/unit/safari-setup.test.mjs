@@ -239,7 +239,7 @@ function page(file, { granted, consented = false, failSave = false }) {
           calls.push("save");
           if (failSave) { failSave = false; throw new Error("quota exceeded"); }
           Object.assign(stored, values);
-          Object.assign(settings, values);
+          // Storage changes can reach this page later than the write resolves.
         } },
         session: { get: async () => ({}), remove() {} },
         onChanged: { addListener() {} },
@@ -266,6 +266,14 @@ for (const file of ["welcome.js", "popup.js"]) {
     assert.equal(stored.consented, true);
     assert.equal(elements.get("consentError").hidden, true);
     if (file === "popup.js") assert.equal(elements.get("settings").hidden, false);
+  });
+
+  test(`${file} retries permission without waiting for the storage notification`, async () => {
+    const { handlers, calls } = page(file, { granted: false });
+    await flush();
+    await handlers.accept();
+    await handlers.accept();
+    assert.deepEqual(calls, ["prompt", "save", "prompt"]);
   });
 
   test(`${file} does not save consent again when only site access is missing`, async () => {

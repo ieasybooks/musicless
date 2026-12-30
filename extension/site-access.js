@@ -36,7 +36,10 @@ export function onAccept(complete) {
     error.hidden = true;
     let access;
     try {
-      if (!settings.consented) await chrome.storage.sync.set({ consented: true });
+      if (!settings.consented) {
+        await chrome.storage.sync.set({ consented: true });
+        settings.consented = true; // the storage event can arrive after a permission retry
+      }
       access = await allowed;
     } catch {
       error.hidden = false;

@@ -9,7 +9,7 @@ import { Button, typing } from "./button.js";
 import { CaptureBus } from "./capture-bus.js";
 import { Engine } from "./engine.js";
 import { DEBUG, Session } from "./session.js";
-import { reloadPage } from "./navigation.js";
+import { reloadPage, videoTime } from "./navigation.js";
 import { loadSettings, onSettingsChanged, settings } from "./settings.js";
 
 const capture = new CaptureBus();
@@ -236,13 +236,16 @@ onSettingsChanged(applyConsent);
 // YouTube can reuse a document and player for another video. Keep the last
 // setup request in this document alone. Shorts and embeds use the path.
 let setupTarget = null;
-function videoPage() {
+function videoPage(video) {
   const url = new URL(location.href);
-  return url.pathname === "/watch" ? `/watch?v=${url.searchParams.get("v")}` : url.pathname;
+  if (url.pathname === "/watch") return `/watch?v=${url.searchParams.get("v")}`;
+  if (/^\/(shorts|embed)\//.test(url.pathname)) return url.pathname;
+  // A home or search page can reuse one element for several previews.
+  return `${url.href} ${video.src}`;
 }
 
 function openWelcome(video) {
-  setupTarget = { video, page: videoPage(), time: video.currentTime };
+  setupTarget = { video, page: videoPage(video), time: videoTime(video) };
   try {
     chrome.runtime.sendMessage({ type: "open-welcome" }).catch(() => {});
   } catch {
@@ -253,15 +256,13 @@ function openWelcome(video) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "reload") return;
   const target = setupTarget;
-  const matches = () => target && target === setupTarget && target.page === videoPage() && hasBox(target.video);
+  const matches = () => target && target === setupTarget && target.page === videoPage(target.video) && hasBox(target.video);
   // Queue the reload so its acknowledgment arrives before navigation cuts it off.
   const reload = !!matches();
   if (reload) setTimeout(() => {
     if (!matches()) return;
     const { video, time } = target;
-    // iPhone may have emptied the hidden player. A real rewind to zero wins.
-    const emptied = !video.src && !Number.isFinite(video.duration);
-    reloadPage(emptied ? time : video.currentTime);
+    reloadPage(videoTime(video) ?? time);
   });
   sendResponse(reload);
 });
