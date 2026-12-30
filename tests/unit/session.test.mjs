@@ -1314,6 +1314,76 @@ test("WebKit can replace a paused watch video immediately on return without firs
   }
 });
 
+test("returning to the same video drops Play on either side of a direct Safari source swap", async () => {
+  for (const before of [true, false]) {
+    const w = backgroundWatch(false);
+    const { video, session } = w;
+    w.show();
+    if (before) await video.play();
+    Object.assign(video, { src: "blob:b", currentSrc: "", duration: NaN, readyState: 0, paused: true });
+    if (!before) await video.play();
+    video.dispatchEvent(new Event("emptied"));
+    w.load();
+    await flush();
+    w.metadata();
+    assert.equal(session.on, true);
+    assert.equal(video.muted, true);
+    assert.equal(video.paused, true);
+    assert.equal(session.intent.wantsPlay, false);
+  }
+});
+
+test("a last tap before Safari swaps a paused source wins over the default", () => {
+  for (const autoStart of [true, false]) {
+    const w = backgroundWatch(autoStart, { override: false });
+    w.show();
+    w.session.toggle();
+    w.video.src = "blob:b";
+    w.video.dispatchEvent(new Event("emptied"));
+    w.load();
+    w.metadata();
+    assert.equal(w.session.on, !autoStart);
+    assert.equal(w.video.paused, true);
+  }
+});
+
+test("a hidden video can keep playing, pause and still lose its source", async () => {
+  for (const autoStart of [true, false]) {
+    const w = backgroundWatch(autoStart);
+    if (!autoStart) w.engine.deliver({ ...chunk(0), streamId: w.session.workerId });
+    await w.video.play();
+    await flush();
+    w.video.currentTime++;
+    w.video.dispatchEvent(new Event("timeupdate"));
+    w.video.pause();
+    await flush();
+    w.empty();
+    w.show();
+    w.load();
+    w.metadata();
+    assert.equal(w.session.on, !autoStart);
+    assert.equal(w.video.paused, true);
+  }
+});
+
+test("Safari holds a new Play until a late playlist ID identifies the replacement", async () => {
+  for (const pause of [false, true]) {
+    const w = backgroundWatch(false);
+    w.show();
+    w.empty();
+    w.video.readyState = 0;
+    w.load();
+    await w.video.play();
+    await flush();
+    assert.equal(w.video.paused, true);
+    if (pause) w.video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+    w.navigate("second");
+    w.metadata(135);
+    assert.equal(w.session.on, false);
+    assert.equal(w.video.paused, pause);
+  }
+});
+
 test("a paused return with an intact source leaves the next video's Play request alone", async () => {
   for (const navigateFirst of [true, false]) {
     const w = backgroundWatch(false);
@@ -1348,6 +1418,21 @@ test("background playback continues through an empty player before the next watc
   w.navigate("second");
   w.metadata(135);
   assert.equal(session.intent.wantsPlay, true);
+});
+
+test("an immediate background playlist switch can precede the first time update", async () => {
+  const w = backgroundWatch(true, { override: false, playing: true });
+  const { video, session, engine } = w;
+  Object.assign(video, { currentTime: 0, src: "blob:b", currentSrc: "", duration: NaN, readyState: 0, paused: true });
+  video.dispatchEvent(new Event("emptied"));
+  w.load();
+  w.navigate("second");
+  w.metadata(135);
+  video.readyState = 4;
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  await flush();
+  assert.equal(video.paused, false);
+  assert.equal(video.muted, true);
 });
 
 test("a direct background source change keeps playing when the watch ID changes late", async () => {

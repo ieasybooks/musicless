@@ -206,7 +206,7 @@ test("in Safari, routing skips createMediaElementSource, sets audioSession playb
   assert.notEqual(fresh, graph, "reattached video gets a fresh route");
 });
 
-test("in Safari, interrupted audio refreshes AudioContext via DOM query, rebinds active/reattached videos, and survives constructor errors", () => {
+test("in Safari, interrupted audio refreshes AudioContext via DOM query, rebinds active/reattached videos, and survives constructor errors", async () => {
   const navigator = { audioSession: { type: "auto" } };
   const contexts = [];
   let failNextContext = false;
@@ -242,7 +242,9 @@ test("in Safari, interrupted audio refreshes AudioContext via DOM query, rebinds
   // Interrupted context is refreshed on resumeAudio().
   contexts[0].state = "interrupted";
   navigator.audioSession.type = "auto";
-  safari.resumeAudio();
+  const pending = safari.resumeAudio();
+  assert.equal(typeof pending?.then, "function", "Play can wait for the replacement audio device");
+  await pending;
   assert.equal(contexts.length, 2, "created a fresh AudioContext");
   assert.equal(contexts[0].closed, true, "closed stale AudioContext");
   assert.equal(attachedGraph.ctx, contexts[1], "connected video rebound to fresh AudioContext");

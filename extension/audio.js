@@ -73,8 +73,7 @@ export async function restartSafariAudio({ fresh = false } = {}) {
   const ctx = context;
   await answered(letGo(ctx));
   if (ctx !== context) return;
-  if (fresh) refreshSafariAudio();
-  await resumeAudio();
+  await resumeAudio({ fresh });
 }
 
 function bindSafariOutput(graph, ctx) {
@@ -119,7 +118,6 @@ export function refreshSafariAudio() {
     if (graph) bindSafariOutput(graph, next);
   }
   previous.close().catch(() => {});
-  next.resume().catch(() => {});
   return next;
 }
 
@@ -177,13 +175,10 @@ export function releaseRoute(video) {
 
 // Suspended (no gesture yet) or interrupted (another app took the audio device).
 // Safari callers wait for a response only as long as the device normally needs.
-export function resumeAudio() {
+export function resumeAudio({ fresh = false } = {}) {
   if (!context) return;
-  if (IN_SAFARI && context.state === "interrupted") {
-    const previous = context;
-    if (refreshSafariAudio() !== previous) return;
-  }
-  if (released || context.state === "suspended" || context.state === "interrupted") {
+  if (fresh || released || context.state === "suspended" || context.state === "interrupted") {
+    if (IN_SAFARI && (fresh || context.state === "interrupted")) refreshSafariAudio();
     released = false; // also while it is still being suspended: WebKit does one after the other
     setAudioSession("playback");
     const pending = context.resume().catch(() => {});

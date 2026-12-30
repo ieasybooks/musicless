@@ -331,9 +331,11 @@ video.
     stays paused, stops using removal or loses its source. Other videos that
     still need the context keep it running. If YouTube discards a hidden watch
     video, Musicless drops the old play request even when removal was on by
-    default. A paused video can get a new source in one step on return. Once
-    playback continues on the old source, a later switch can keep playing.
-    Until the replacement is identified, the button and shortcut show and
+    default. A paused video can get a new source in one step on return.
+    A Play request can arrive before YouTube identifies the next playlist
+    item. Musicless holds it until the video is identified, then honors it
+    for a different video and drops it for a restored one. A pause cancels
+    the request. During this check the button and shortcut show and
     update the saved choice while the original track stays silent. A tap
     to reveal controls leaves the released audio device asleep unless a
     video needs it. Play wakes it and allows up to half a second for a response
