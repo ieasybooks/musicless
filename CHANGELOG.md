@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setup in Safari takes one switch in Safari Settings and one tap in Safari,
   which asks for YouTube in a single prompt (Always Allow). The app guides the
   first step, and the Musicless page comes forward in Safari until setup is
-  done. Started from a video’s button, it ends with Back to the video, which
-  returns to where the video was.
+  done. If you start setup from the player, the last step offers
+  **Back to the video**.
 - If Safari opens a YouTube link in Enhanced Security mode and removal is
   too slow, Musicless can reload the page to leave that mode. If removal is
   off by default, it asks first because reloading can restore the original sound.
@@ -50,9 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the video. Removing the player during that wait leaves it paused.
 - Videos whose picture lasts slightly longer than the sound can finish
   without getting stuck just before the end.
-- Back to the video returns to the player that opened setup and leaves a
-  different video alone. It keeps your place while the video loads or an
-  ad plays, and respects a rewind to the start.
+- **Back to the video** returns to the player that opened setup and leaves
+  a different video alone. On YouTube watch pages, it keeps your place while
+  the video loads or an ad plays, and respects a rewind to the start.
 - If your browser cannot save a setting during setup or in the popup,
   Musicless lets you know so you can try again.
 - On phones, the buttons in the recovery dialog take taps on YouTube’s mobile
