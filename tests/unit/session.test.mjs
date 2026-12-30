@@ -1073,12 +1073,19 @@ test("chunks kept from an earlier worker play only once the new one has checked 
   assert.equal(engine.wants().at(-1).chunks[0].k, 1, "chunk 1 is made again");
 });
 
-test("a reload before metadata preserves the watch link's timestamp", () => {
-  const w = sessionSandbox({ video: { readyState: 0, duration: NaN, currentTime: 0 } });
-  w.env.location.href += "&t=1200s";
-  w.session.fail("uncaptured");
-  w.session.retry();
-  assert.deepEqual(w.reloads, ["reload"]);
+test("a reload while loading keeps the watch link's timestamp unless a seek is in progress", () => {
+  for (const [readyState, seeking, currentTime, expected] of [
+    [0, false, 0, "reload"],
+    [1, false, 0, "reload"],
+    [1, true, 0, "https://www.youtube.com/watch?v=abc"],
+    [1, true, 45, "https://www.youtube.com/watch?v=abc&t=45s"],
+  ]) {
+    const w = sessionSandbox({ video: { readyState, seeking, currentTime } });
+    w.env.location.href += "&t=1200s";
+    w.session.fail("uncaptured");
+    w.session.retry();
+    assert.deepEqual(w.reloads, [expected]);
+  }
 });
 
 test("Retry reloads the page for failures only a reload can help, keeping a watch page's position", () => {

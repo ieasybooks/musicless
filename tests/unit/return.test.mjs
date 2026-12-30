@@ -46,10 +46,10 @@ test("returning to a video that YouTube emptied in its hidden tab reloads where 
   assert.deepEqual(events[1], ["navigate", "https://www.youtube.com/watch?v=test&t=42s"]);
 });
 
-test("Back keeps the saved position until the new source has metadata, even after acknowledging", () => {
-  for (const early of [true, false]) {
+test("Back keeps the saved position while a replacement loads, even after acknowledging", () => {
+  for (const readyState of [0, 1]) for (const early of [true, false]) {
     const player = video();
-    const replace = () => Object.assign(player, { src: "blob:new", currentTime: 0, readyState: 0, duration: NaN });
+    const replace = () => Object.assign(player, { src: "blob:new", currentTime: 0, readyState, duration: readyState ? 200 : NaN });
     const { events, scheduled } = returning([player], { beforeBack: early ? replace : undefined });
     if (!early) replace();
     scheduled[0]();
@@ -70,12 +70,26 @@ test("Back never takes the watch position from an ad", () => {
 });
 
 test("Back leaves a different preview in the same home page player alone", () => {
+  for (const source of ["src", "currentSrc", "srcObject"]) {
+    const player = video();
+    if (source !== "src") player.src = "";
+    if (source === "srcObject") player.srcObject = {};
+    const { events, scheduled } = returning([player], { path: "/", beforeBack() {
+      player[source] = source === "srcObject" ? {} : "blob:preview2";
+    } });
+    assert.deepEqual(events, [["reply", false]], source);
+    assert.equal(scheduled.length, 0);
+  }
+});
+
+test("Back recognizes a live video by its path even if Safari emptied the player", () => {
   const player = video();
-  const { events, scheduled } = returning([player], { path: "/", beforeBack() {
-    player.src = player.currentSrc = "blob:preview2";
+  const { events, scheduled } = returning([player], { path: "/live/abc", beforeBack() {
+    player.src = player.currentSrc = "";
   } });
-  assert.deepEqual(events, [["reply", false]]);
-  assert.equal(scheduled.length, 0);
+  assert.deepEqual(events, [["reply", true]]);
+  scheduled[0]();
+  assert.deepEqual(events[1], ["reload"]);
 });
 
 test("Back follows the requesting player, even with another visible video", () => {

@@ -234,18 +234,18 @@ function applyConsent() {
 onSettingsChanged(applyConsent);
 
 // YouTube can reuse a document and player for another video. Keep the last
-// setup request in this document alone. Shorts and embeds use the path.
+// setup request in this document alone.
 let setupTarget = null;
 function videoPage(video) {
   const url = new URL(location.href);
-  if (url.pathname === "/watch") return `/watch?v=${url.searchParams.get("v")}`;
-  if (/^\/(shorts|embed)\//.test(url.pathname)) return url.pathname;
+  if (url.pathname === "/watch") return { page: `/watch?v=${url.searchParams.get("v")}` };
+  if (/^\/(shorts|embed|live)\/[^/]+/.test(url.pathname)) return { page: url.pathname };
   // A home or search page can reuse one element for several previews.
-  return `${url.href} ${video.src}`;
+  return { page: url.href, preview: video.srcObject ?? (video.src || video.currentSrc) };
 }
 
 function openWelcome(video) {
-  setupTarget = { video, page: videoPage(video), time: videoTime(video) };
+  setupTarget = { video, ...videoPage(video), time: videoTime(video) };
   try {
     chrome.runtime.sendMessage({ type: "open-welcome" }).catch(() => {});
   } catch {
@@ -256,7 +256,11 @@ function openWelcome(video) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "reload") return;
   const target = setupTarget;
-  const matches = () => target && target === setupTarget && target.page === videoPage(target.video) && hasBox(target.video);
+  const matches = () => {
+    if (!target || target !== setupTarget || !hasBox(target.video)) return false;
+    const { page, preview } = videoPage(target.video);
+    return page === target.page && preview === target.preview;
+  };
   // Queue the reload so its acknowledgment arrives before navigation cuts it off.
   const reload = !!matches();
   if (reload) setTimeout(() => {
