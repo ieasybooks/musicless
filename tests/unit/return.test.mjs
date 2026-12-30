@@ -150,7 +150,8 @@ test("setup remembers the requesting frame and document as well as its tab", asy
 });
 
 // The welcome page opened from a video's button: tab 7, frame 12, document "doc-1".
-async function fromVideo(base, { read, getTab } = {}) {
+async function fromVideo(base, { read, getTab, self = { id: 99, windowId: 1 } } = {}) {
+  const key = base.startsWith("safari-web-extension:") ? `videoTab:${self.windowId}:${!!self.incognito}` : "videoTab";
   let changed;
   const handlers = {}, elements = new Map(), sent = [], activated = [], forgotten = [], closed = [];
   let reachable = true, open = true;
@@ -176,7 +177,7 @@ async function fromVideo(base, { read, getTab } = {}) {
       runtime: { getURL: (file) => base + file },
       storage: {
         sync: { set: async () => {} },
-        session: { get: read ?? (async () => ({ videoTab: { id: 7, frameId: 12, documentId: "doc-1" } })), remove: async (key) => { forgotten.push(key); } },
+        session: { get: read ?? (async () => ({ [key]: { id: 7, frameId: 12, documentId: "doc-1" } })), remove: async (key) => { forgotten.push(key); } },
         onChanged: { addListener(fn) { changed = fn; } },
       },
       tabs: {
@@ -186,7 +187,7 @@ async function fromVideo(base, { read, getTab } = {}) {
           activated.push(id);
           return { id, windowId: 1 };
         },
-        getCurrent: async () => ({ id: 99 }),
+        getCurrent: async () => self,
         remove: async (id) => { closed.push(id); },
         sendMessage: async (tabId, message, options) => {
           sent.push({ tabId, message: plain(message), options: plain(options) });
@@ -199,10 +200,22 @@ async function fromVideo(base, { read, getTab } = {}) {
   await flush();
   return {
     handlers, elements, sent, activated, forgotten, closed,
-    request: newValue => changed({ videoTab: { newValue } }, "session"),
+    request: (newValue, name = key) => changed({ [name]: { newValue } }, "session"),
     moveOn: () => { reachable = false; }, closeTab: () => { reachable = open = false; },
   };
 }
+
+test("Back in Safari ignores requests from another window or browsing mode", async () => {
+  const page = await fromVideo("safari-web-extension://test/", {
+    self: { id: 99, windowId: 4, incognito: true },
+    read: async key => ({ [key]: { id: 7, frameId: 12, documentId: "doc-1" } }),
+  });
+  page.request({ id: 8, frameId: 0, documentId: "doc-2" }, "videoTab:4:false");
+  page.request(undefined, "videoTab:3:true");
+  await page.handlers.back();
+  assert.deepEqual(page.activated, [7]);
+  assert.deepEqual(page.forgotten, ["videoTab:4:true"]);
+});
 
 test("setup opened from a video returns to its tab, whatever that shows now, and closes", async () => {
   for (const base of ["chrome-extension://test/", "safari-web-extension://test/"]) {
@@ -223,7 +236,7 @@ test("setup opened from a video returns to its tab, whatever that shows now, and
     const gone = await fromVideo(base);
     gone.closeTab();
     await gone.handlers.back();
-    assert.deepEqual(gone.forgotten, ["videoTab"], "the way back is no longer offered");
+    assert.deepEqual(gone.forgotten, [base.startsWith("safari") ? "videoTab:1:false" : "videoTab"], "the way back is no longer offered");
     assert.deepEqual(gone.closed, [], "and setup stays, to offer YouTube");
   }
 });
@@ -264,7 +277,7 @@ test("removing a return target during the initial read leaves setup offering You
     read: () => new Promise(resolve => { finish = resolve; }),
   });
   page.request(undefined);
-  finish({ videoTab: { id: 7, frameId: 12, documentId: "doc-1" } });
+  finish({ "videoTab:1:false": { id: 7, frameId: 12, documentId: "doc-1" } });
   await flush();
   assert.equal(page.elements.get("back").hidden, true);
   assert.equal(page.elements.get("open").hidden, false);

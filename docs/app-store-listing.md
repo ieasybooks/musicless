@@ -146,7 +146,7 @@ Musicless is an independent project and is not affiliated with or endorsed by Yo
 
 Select **"No, we do not collect data from this app"** (**Data Not Collected**):
 - Audio is processed transiently in browser/device memory and never leaves the device.
-- Settings (`autoStart`, `consented`) stay in Safari Web Extension storage (`chrome.storage.sync`), an internal random handshake token stays in `chrome.storage.local`, and the temporary originating-tab pointer for **Back to the video** (`videoTab`), when setup may next be brought forward (`nudgeAfter`, `nudgeWait`) and which tabs were just reloaded (`leftEnhancedSecurity:<tab id>`) stay in `chrome.storage.session`, which Safari clears when it quits. None of these are accessible to the developer.
+- Settings (`autoStart`, `consented`) stay in Safari Web Extension storage (`chrome.storage.sync`), an internal random handshake token stays in `chrome.storage.local`, and the temporary **Back to the video** target for each Safari window and browsing mode (`videoTab:<window id>:<private>`), when setup may next be brought forward (`nudgeAfter`, `nudgeWait`) and which tabs were just reloaded (`leftEnhancedSecurity:<tab id>`) stay in `chrome.storage.session`, which Safari clears when it quits. None of these are accessible to the developer.
 - No analytics, crash SDKs, advertising SDKs, accounts, or backend servers.
 
 ---

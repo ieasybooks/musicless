@@ -92,18 +92,26 @@ function offerBack(tab) {
   $("open").hidden = videoTab !== null;
   $("doneText").hidden = videoTab !== null; // the one tab that matters is reloaded by the button
 }
-// A request or removal during either initial lookup supersedes its result.
-let targetChanged = false;
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "session" || !("videoTab" in changes)) return;
-  targetChanged = true;
-  offerBack(changes.videoTab.newValue);
-});
-chrome.storage.session.get("videoTab").then(async ({ videoTab: tab }) => {
-  if (targetChanged || !Number.isInteger(tab?.id)) return;
+let videoTabKey = "videoTab";
+async function watchVideoTab() {
+  if (IN_SAFARI) {
+    const self = await chrome.tabs.getCurrent();
+    if (!self) return;
+    videoTabKey = `videoTab:${self.windowId}:${!!self.incognito}`;
+  }
+  // A request or removal during either initial lookup supersedes its result.
+  let changed = false;
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "session" || !(videoTabKey in changes)) return;
+    changed = true;
+    offerBack(changes[videoTabKey].newValue);
+  });
+  const { [videoTabKey]: tab } = await chrome.storage.session.get(videoTabKey);
+  if (changed || !Number.isInteger(tab?.id)) return;
   const open = await chrome.tabs.get(tab.id).catch(() => null);
-  if (!targetChanged) offerBack(open ? tab : null);
-});
+  if (!changed) offerBack(open ? tab : null);
+}
+watchVideoTab();
 // The video's document reloads where it was; then its tab comes forward and this
 // page closes. A page that has since replaced that document is not reloaded. If
 // the tab is gone, this page stays, and offers YouTube instead of the way back.
@@ -118,7 +126,7 @@ $("back").addEventListener("click", async () => {
   // A different video can request this same page while the first one replies.
   if (videoTab !== target) return;
   offerBack(null);
-  await chrome.storage.session.remove("videoTab");
+  await chrome.storage.session.remove(videoTabKey);
   if (videoTab) return;
   const tab = await chrome.tabs.update(id, { active: true }).catch(() => null);
   if (!tab || videoTab) return;
