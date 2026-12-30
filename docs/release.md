@@ -15,8 +15,9 @@ On Linux, before the tag:
    aligned with it; `package-safari.sh` checks that they match).
    Choose the next version before testing; stores reject a version they have
    already accepted. The tag will be `v` followed by that version.
-2. **Changelog and policy.** Move the changes for this version out of
-   `Unreleased` into a dated changelog section. Leave released sections alone.
+2. **Changelog and policy.** Collect the changes for this version under its
+   version heading. Replace `Unreleased` with the release date before tagging.
+   Leave released sections alone.
    The website's privacy policy, `/en/privacy` and `/ar/privacy` (text in
    `landing/pages.txt`, **Last updated** date in `landing/content.mjs`), is the
    source of truth for the extension and the store listings.

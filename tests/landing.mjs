@@ -266,8 +266,10 @@ async function clearCache() { await page.evaluate(name => caches.delete(name), C
 const site = join(root, 'dist/landing');
 const origin = 'https://musicless.ieasybooks.com';
 const textPages = ['about', 'privacy', 'terms', 'support'];
-const dated = { privacy: true, terms: true };
-const updated = { en: 'Last updated: December 25, 2026', ar: 'آخر تحديث: 25 ديسمبر 2026' };
+const updated = {
+  privacy: { en: 'Last updated: December 26, 2026', ar: 'آخر تحديث: 26 ديسمبر 2026' },
+  terms: { en: 'Last updated: December 25, 2026', ar: 'آخر تحديث: 25 ديسمبر 2026' },
+};
 const footerLinks = {
   en: [['About', '/en/about'], ['Privacy policy', '/en/privacy'], ['Terms of use', '/en/terms'],
     ['Contact & support', '/en/support'], ['Source code', 'https://github.com/ieasybooks/musicless']],
@@ -450,9 +452,9 @@ async function checkTextPages() {
     assert.equal(facts.canonical, `${origin}/${path}`);
     assert.deepEqual(facts.alternates, [['en', `${origin}/en/${name}`], ['ar', `${origin}/ar/${name}`]]);
     assert.deepEqual(facts.tags.slice(0, 2), ['H1', 'P.lead']);
-    assert.ok(facts.tags.slice(dated[name] ? 3 : 2).every(tag => ['H2', 'P'].includes(tag)), facts.tags.join());
-    assert.equal(facts.updated, dated[name] ? updated[language] : null, path + ' last updated');
-    if (dated[name]) assert.equal(facts.tags[2], 'P.updated');
+    assert.ok(facts.tags.slice(updated[name] ? 3 : 2).every(tag => ['H2', 'P'].includes(tag)), facts.tags.join());
+    assert.equal(facts.updated, updated[name]?.[language] ?? null, path + ' last updated');
+    if (updated[name]) assert.equal(facts.tags[2], 'P.updated');
     assert.ok(facts.visible, path + ' shows all its text');
     assert.deepEqual(facts.languages, [[`/en/${name}`, language === 'en'], [`/ar/${name}`, language === 'ar']], path + ' language switcher');
     assert.deepEqual(facts.footer, footerLinks[language], path + ' footer');

@@ -4,7 +4,7 @@ import { resolve, join } from 'node:path';
 import manifest from '../extension/manifest.json' with { type: 'json' };
 import { firefoxManifest } from '../tools/firefox-manifest.mjs';
 import { content, stores } from './content.mjs';
-import { pages, slugs, dated, pageBody, plain } from './pages.mjs';
+import { pages, slugs, pageBody, plain } from './pages.mjs';
 import { audioCopy } from './audio/copy.js';
 import { build } from 'esbuild';
 import { copyOrt } from '../tools/fetch-ort.mjs';
@@ -217,7 +217,7 @@ ${head({ page: slug, title, description: plain(page.lead), assets: `<link rel="s
 <body>
   ${header(slug)}
   <main id="main" class="main page" tabindex="-1">
-    ${pageBody(page, lang, dated.includes(slug) && c.updated)}
+    ${pageBody(page, lang, c.updated[slug])}
   </main>
   ${footer(slug)}
 </body>
