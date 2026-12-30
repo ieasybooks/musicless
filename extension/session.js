@@ -282,22 +282,33 @@ export class Session {
       window.addEventListener("visibilitychange", this.onHide, true);
       document.addEventListener("visibilitychange", this.onVisibility);
       on("ended", () => { this.hiddenChoice = null; });
-      on("loadedmetadata", () => {
+      const identify = (event) => {
         const choice = this.hiddenChoice;
         if (choice?.stage !== "loading" || sourceOf(video) !== this.sourceUrl) return;
+        if (event.type !== "loadedmetadata" && !choice.waitingForDuration) return;
+        const sameId = choice.id === watchId(video);
+        // WebKit can report Infinity at metadata for a finite video. Give it
+        // until canplay to supply the length before treating it as live.
+        if (sameId && !Number.isFinite(video.duration) && event.type !== "canplay") {
+          choice.waitingForDuration = true;
+          return;
+        }
         this.hiddenChoice = null;
-        const same = choice.id === watchId(video) && Math.abs(video.duration - choice.duration) < 0.1;
-        // A failure already holds playback until the user chooses what to do.
-        // Keep their Play request for the explicit "Play original sound" action.
-        if (same && !(choice.on && this.failure)) this.intent.cancel();
-        if (same && choice.on && this.resumeClock && !this.failure) this.restoreSeek = { id: choice.id, loaded: performance.now() };
+        const same = sameId && Math.abs(video.duration - choice.duration) < 0.1;
         const remove = same ? choice.on : this.settings.autoStart;
+        // Keep an error's Play request for the explicit "Play original sound"
+        // action only. A mismatched duration isn't permission to start playback.
+        if (this.failure ? !remove : sameId) this.intent.cancel();
+        if (same && choice.on && this.resumeClock && !this.failure) this.restoreSeek = { id: choice.id, loaded: performance.now() };
         if (!remove) this.turnOff();
         else if (!same && this.intent.wantsPlay) {
           this.resumeForPlay();
           this.wake();
         } else this.update();
-      });
+      };
+      on("loadedmetadata", identify);
+      on("durationchange", identify);
+      on("canplay", identify);
     }
     capture.watch(this);
     this.timer = setInterval(() => this.tick(), TICK_MS);
@@ -404,6 +415,8 @@ export class Session {
     // Waiting for its capture to reopen would cause a false reload dialog.
     const url = choice?.stage === "emptied" && current === choice.url && this.video.src !== current ? "" : current;
     if (url !== this.sourceUrl) {
+      // Don't release a dismissed error's Play request into the next video.
+      if (IN_SAFARI && this.failure && this.intent.held && this.intent.playSource !== this.video.src) this.intent.cancel();
       this.stopProcessing();
       this.sourceUrl = url;
       this.failure = null; // a failure belonged to the previous source

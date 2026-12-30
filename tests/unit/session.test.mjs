@@ -1648,6 +1648,7 @@ for (const [scenario, options] of [
     if (options.interrupted) w.load("blob:c");
     if (options.lateNavigation) w.navigate("ZK3O402wf1c");
     w.metadata(options.duration, options.showingAd);
+    w.video.dispatchEvent(new Event("canplay"));
     w.show();
     assert.equal(w.session.on, true);
     assert.equal(w.graph.original.gain.value, 0);
@@ -1717,6 +1718,47 @@ test("a tap during Safari metadata verification changes the displayed choice wit
     assert.equal(graph.original.gain.value, autoStart ? 0 : 1);
     assert.equal(video.paused, true);
     assert.equal(session.intent.wantsPlay, false);
+  }
+});
+
+test("Safari never releases an error's Play request into a replacement or automatic fallback", async () => {
+  for (const change of ["before metadata", "after metadata", "shorter", "another video"]) {
+    const w = backgroundWatch(false, { disposeOnHide: true });
+    const { session, video } = w;
+    w.empty();
+    w.show();
+    w.load();
+    if (change === "after metadata") w.metadata();
+    session.fail("codec");
+    await video.play();
+    await flush();
+    assert.equal(session.intent.wantsPlay, true);
+    if (change === "another video") w.navigate("second");
+    if (change.endsWith("metadata")) w.load("blob:c");
+    w.metadata(change === "shorter" ? 15 : 200);
+    await flush();
+    assert.equal(video.paused, true, change);
+    assert.equal(session.intent.wantsPlay, false, change);
+  }
+});
+
+test("Safari can report an infinite duration before the restored watch video's real length", async () => {
+  for (const autoStart of [false, true]) {
+    const w = backgroundWatch(autoStart, { disposeOnHide: true });
+    const { session, video } = w;
+    w.empty();
+    w.show();
+    w.load();
+    await video.play();
+    await flush();
+    w.metadata(Infinity);
+    assert.equal(video.paused, true);
+    assert.equal(video.muted, true);
+    video.duration = 200;
+    video.dispatchEvent(new Event("durationchange"));
+    assert.equal(session.on, !autoStart);
+    assert.equal(video.muted, !autoStart);
+    assert.equal(video.paused, true);
   }
 });
 

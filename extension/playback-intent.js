@@ -13,7 +13,7 @@ export class PlaybackIntent {
     this.video = video;
     this.onChange = onChange;
     this.held = video.dataset.musiclessPlaybackHeld === "1"; // by an earlier copy
-    this.wantsPlay = this.held || (!video.paused && !video.ended);
+    this.playSource = this.held || (!video.paused && !video.ended) ? video.src : null;
     this.disposed = false;
     this._onIntent = (event) => {
       if (typeof event.detail?.playing === "boolean") this._record(event.detail.playing);
@@ -31,10 +31,15 @@ export class PlaybackIntent {
     video.dataset.musiclessPlaybackTrack = "1";
   }
 
+  get wantsPlay() {
+    return this.playSource !== null;
+  }
+
   _record(playing) {
     if (this.disposed) return;
     const changed = this.wantsPlay !== playing;
-    this.wantsPlay = playing;
+    // Even a repeated Play can be for a new source while the old one is held.
+    this.playSource = playing ? this.video.src : null;
     this._mark();
     if (this.held && !this.video.paused) this._command("pause");
     if (changed) this.onChange(playing);
@@ -69,7 +74,7 @@ export class PlaybackIntent {
   cancel() {
     if (this.disposed) return;
     this.held = false;
-    this.wantsPlay = false;
+    this.playSource = null;
     this._mark();
     if (!this.video.paused) this._command("pause");
   }
@@ -78,7 +83,7 @@ export class PlaybackIntent {
     if (this.disposed || !this.held) return;
     this.held = false;
     // A seek can finish the video during a hold. play() would start it over.
-    if (this.video.ended) this.wantsPlay = false;
+    if (this.video.ended) this.playSource = null;
     this._mark();
     if (this.wantsPlay && this.video.paused) this._command("play");
   }
