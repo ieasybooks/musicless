@@ -216,9 +216,6 @@ export class Session {
     on("ratechange", () => this.resync({ transition: true }));
     on("waiting", () => this.stopAll({ buffering: true })); // the video is buffering: its clock stops
     on("timeupdate", () => {
-      // YouTube may discard a hidden video even after it has kept playing.
-      const choice = this.hiddenChoice;
-      if (choice?.stage === "hidden" && !document.hidden && !video.paused && video.src === choice.url) this.hiddenChoice = null;
       if (this.pictureWait?.moving()) this.resync();
       if (video.currentTime !== this.lastClock) this.noteClock();
       if (this.buffering && video.readyState >= 3 && video.currentTime !== this.buffering.media) this.resync();
@@ -238,7 +235,7 @@ export class Session {
           choice.on = this.on;
           choice.stage = "emptied";
           // The page can request the next video before emptied is delivered.
-          const freshPlay = video.src && this.intent.playSource === video.src;
+          const freshPlay = this.intent.playSource === video.src;
           if (!freshPlay && (!video.src || this.intent.held || (!document.hidden && video.paused))) this.intent.cancel();
         } else {
           this.hiddenChoice = null;
@@ -258,8 +255,7 @@ export class Session {
     on("encrypted", () => this.fail("protected"));
     // YouTube can remove src and lose duration during visibilitychange, before
     // the event reaches document's bubble listeners. Remember the choice first.
-    this.onHide = () => {
-      if (document.hidden) this.restoreSeek = null;
+    const rememberChoice = () => {
       if (document.hidden && this.sourceUrl && !this.hiddenChoice) {
         // Even with default On, the discarded source can leave a play request
         // that a touch to reveal the controls would otherwise release.
@@ -268,6 +264,10 @@ export class Session {
           this.hiddenChoice = { id, url: this.sourceUrl, duration: video.duration, stage: "hidden" };
         }
       }
+    };
+    this.onHide = () => {
+      if (document.hidden) this.restoreSeek = null;
+      rememberChoice();
     };
     // WebKit pauses muted videos on hide and can restart them on return.
     // Restore user intent only while the same source is still present.
@@ -283,6 +283,8 @@ export class Session {
     if (IN_SAFARI) {
       window.addEventListener("visibilitychange", this.onHide, true);
       document.addEventListener("visibilitychange", this.onVisibility);
+      // A playlist item can start and be discarded without a visibility change.
+      on("playing", rememberChoice);
       on("ended", () => { this.hiddenChoice = null; });
       const identify = (event) => {
         const choice = this.hiddenChoice;
@@ -411,11 +413,11 @@ export class Session {
   // Follow the element's current Media Source: a new one is a new video or an ad.
   checkSource() {
     if (this.disposed) return;
-    const choice = this.hiddenChoice;
+    const choice = this.restoringChoice;
     const current = sourceOf(this.video);
     // iPhone can still report the discarded blob in currentSrc at emptied.
     // Waiting for its capture to reopen would cause a false reload dialog.
-    const url = choice?.stage === "emptied" && current === choice.url && this.video.src !== current ? "" : current;
+    const url = choice && current === choice.url && this.video.src !== current ? "" : current;
     if (url !== this.sourceUrl) {
       // A request held for an error or an unidentified source belongs to that source.
       if (IN_SAFARI && this.intent.held && (this.failure || choice?.stage === "loading") &&
@@ -424,18 +426,24 @@ export class Session {
       this.sourceUrl = url;
       this.failure = null; // a failure belonged to the previous source
       this.stats.firstAudioMs = null;
+      if (!url && choice) choice.stage = "emptied";
       if (url) {
-        // Only the first replacement can be the same video. Keep the original
-        // silent until its duration and watch ID confirm the match.
-        if (choice?.stage === "emptied" && url.startsWith("blob:") && choice.id === watchId(this.video)) {
+        // YouTube can replace a source again before metadata arrives.
+        // Verify the latest replacement before allowing the original sound.
+        if (choice && url.startsWith("blob:") && choice.id === watchId(this.video)) {
           choice.stage = "loading";
+          choice.url = url;
+          choice.waitingForDuration = false;
         } else {
           this.hiddenChoice = null;
         }
         this.on = this.settings.autoStart || !!this.hiddenChoice;
       }
-      if (this.on && url) this.startSource();
-      else if (this.graph && !this.on) setOriginalAudible(this.graph, true);
+      if (this.on && url) {
+        this.startSource();
+        // Play can arrive between sources, before the new playlist ID.
+        if (choice && !this.hiddenChoice && this.intent.wantsPlay) this.resumeForPlay();
+      } else if (this.graph && !this.on) setOriginalAudible(this.graph, true);
     } else if (this.on && !this.failure && !this.streamId && url) {
       this.streamId = this.capture.streamFor(url);
       if (this.streamId) this.unknownSince = null;
@@ -1080,12 +1088,9 @@ export class Session {
     // A playlist can request Play before its watch ID changes. Hold that
     // request until metadata, then discard it only for the restored video.
     const choice = this.restoringChoice;
-    if (choice && this.intent.wantsPlay && !this.failure) {
-      if (!this.video.src) this.intent.cancel();
-      else if (choice.id === watchId(this.video)) {
-        this.hold();
-        if (!this.sourceUrl) return; // Play arrived before loadstart
-      }
+    if (choice && this.intent.wantsPlay && !this.failure && (!this.video.src || choice.id === watchId(this.video))) {
+      this.hold();
+      if (!this.video.src || !this.sourceUrl) return; // Play arrived before loadstart
     }
     if (this.on && this.settings.consented && !this.failure && !chrome.runtime?.id) this.fail("updated");
     if (IN_SAFARI && this.on && this.settings.consented && this.graph &&
