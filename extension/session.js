@@ -151,7 +151,7 @@ export class Session {
     this.pictureWait = null; // then wait for the picture before starting the voice
     this.audioRestarts = 0;
     this.restarting = false; // waiting for Safari's audio device to start
-    this.leavingGuarded = null; // when a reload out of Enhanced Security mode was asked for
+    this.leavingGuarded = null; // pending request to leave Enhanced Security mode
     this.ticks = 0;
     this.stats = { holds: 0, resyncs: 0, made: 0, timings: [], drift: [], firstAudioMs: null };
     this.events = [];
@@ -283,7 +283,9 @@ export class Session {
         if (choice?.stage !== "loading" || sourceOf(video) !== this.sourceUrl) return;
         this.hiddenChoice = null;
         const same = choice.id === watchId(video) && Math.abs(video.duration - choice.duration) < 0.1;
-        if (same) this.intent.cancel({ hold: !!this.failure }); // a native play event may still be queued
+        // A failure already holds playback until the user chooses what to do.
+        // Keep their Play request for the explicit "Play original sound" action.
+        if (same && !(choice.on && this.failure)) this.intent.cancel();
         if (same && choice.on && this.resumeClock && !this.failure) this.restoreSeek = { id: choice.id, loaded: performance.now() };
         const remove = same ? choice.on : this.settings.autoStart;
         if (!remove) this.turnOff();
@@ -447,6 +449,7 @@ export class Session {
 
   // Stop separating (the stream, scheduled audio and chunks); keeps on/off and routing.
   stopProcessing() {
+    this.leavingGuarded = null;
     this.restoreSeek = null;
     this.cancelPictureWait();
     this.detach();
@@ -952,10 +955,11 @@ export class Session {
     // A fresh page starts with the default. Never bring back music by reloading
     // a video the user turned removal on for.
     if (!this.settings.autoStart) return this.fail("guarded_manual");
-    this.leavingGuarded = performance.now();
+    const request = { started: performance.now() };
+    this.leavingGuarded = request;
     this.trace({ e: "guarded" });
     chrome.runtime.sendMessage({ type: "leave-enhanced-security" }).catch(() => false).then((reloading) => {
-      if (!reloading && !this.stats.made) this.fail("guarded");
+      if (this.leavingGuarded === request && !reloading && !this.stats.made) this.fail("guarded");
     });
   }
 
@@ -1054,7 +1058,7 @@ export class Session {
     // metadata should start the replacement. A fresh Play works once identified.
     // A different video can already request Play before its loadstart.
     const choice = this.restoringChoice;
-    if (choice && choice.id === watchId(this.video)) this.intent.cancel({ hold: !!this.failure });
+    if (choice && choice.id === watchId(this.video) && !this.failure) this.intent.cancel();
     if (this.on && this.settings.consented && !this.failure && !chrome.runtime?.id) this.fail("updated");
     if (IN_SAFARI && this.on && this.settings.consented && this.graph &&
         this.video.dataset.musiclessNativeSilence !== "1") {
@@ -1210,7 +1214,7 @@ export class Session {
     const waited = this.intent.held ? performance.now() - this.holdStarted : 0;
     if (IN_SAFARI && !this.stats.made && waited > GUARDED_MS && scriptsRunSlowly()) {
       if (this.leavingGuarded === null) this.leaveGuarded();
-      else if (performance.now() - this.leavingGuarded > LEAVE_GUARDED_MS) this.fail("guarded");
+      else if (performance.now() - this.leavingGuarded.started > LEAVE_GUARDED_MS) this.fail("guarded");
       if (this.failure) return;
     }
     if (waited > HOLD_LIMIT_MS) {

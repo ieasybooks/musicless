@@ -65,10 +65,10 @@ export class PlaybackIntent {
     if (!this.video.paused) this._command("pause");
   }
 
-  // Discard the old play request. A failure on the replacement still needs its hold.
-  cancel({ hold = false } = {}) {
+  // A discarded source cannot be resumed. Drop its hold without calling play().
+  cancel() {
     if (this.disposed) return;
-    this.held = hold;
+    this.held = false;
     this.wantsPlay = false;
     this._mark();
     if (!this.video.paused) this._command("pause");
