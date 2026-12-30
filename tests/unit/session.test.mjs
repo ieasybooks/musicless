@@ -743,6 +743,32 @@ for (const firefox of [false, true]) {
   });
 }
 
+test("rewinding into missing audio moves the fade ahead of the already scheduled next chunk", async () => {
+  const { video, session, engine, ctx, started } = sessionSandbox({ video: { currentTime: 15 } });
+  engine.deliver({ ...chunk(1), streamId: session.workerId });
+  await flush();
+  Object.assign(video, { seeking: true, readyState: 1, currentTime: 5 });
+  video.dispatchEvent(new Event("seeking"));
+  Object.assign(video, { seeking: false, readyState: 4 });
+  video.dispatchEvent(new Event("seeked"));
+  const next = started.at(-1).when;
+  assert.ok(next > ctx.currentTime + 6);
+  const events = [];
+  const gain = session.bus.gain;
+  gain.cancelScheduledValues = time => events.push(["cancel", time]);
+  gain.setValueAtTime = (level, time) => events.push(["set", level, time]);
+  ctx.currentTime += 0.05;
+  video.currentTime += 0.05;
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  const { source, when } = started.at(-1);
+  assert.ok(when < next);
+  assert.deepEqual(events, [["cancel", when], ["set", 0, when]]);
+  ctx.currentTime++;
+  video.pause();
+  await flush();
+  assert.ok(source.stopped > ctx.currentTime, "active speech fades out on pause");
+});
+
 test("Chrome ignores a single clock spike after a seek even if one came before it", () => {
   const { session, ctx, video, advance, engine } = sessionSandbox({ video: { currentTime: 2 } });
   engine.deliver({ ...chunk(0), streamId: session.workerId });

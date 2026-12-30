@@ -126,6 +126,7 @@ export class Session {
     this.status = "off";
     this.graph = null;
     this.bus = null; // gain node of the current playback run, faded out on stop
+    this.fadeInStart = null; // first scheduled voice on this bus
     this.chunks = new Map(); // k -> { buffer, validFrom, cut, print }
     this.unchecked = new Set(); // chunks kept from an earlier worker, until the current one checked them
     this.sources = new Map(); // k -> AudioBufferSourceNode, or a StretchedPlayback (stretch.js)
@@ -795,6 +796,7 @@ export class Session {
     next.gain.value = 0;
     next.connect(this.graph.output);
     this.bus = next;
+    this.fadeInStart = null;
     this.sources = new Map();
     this.recentDrift = [];
     this.anchor = {
@@ -841,8 +843,13 @@ export class Session {
     if (!this.bus) {
       // Each playback run fades in, so re-anchoring crossfades instead of cutting.
       this.bus = ctx.createGain();
+      this.bus.gain.value = 0;
       this.fadeIn(this.bus, when);
       this.bus.connect(this.graph.output);
+    } else if (when < this.fadeInStart) {
+      // After a rewind, the next chunk may have been ready before this one.
+      this.bus.gain.cancelScheduledValues(when);
+      this.fadeIn(this.bus, when);
     }
     let source;
     if (stretched) {
