@@ -206,7 +206,7 @@ test("in Safari, routing skips createMediaElementSource, sets audioSession playb
   assert.notEqual(fresh, graph, "reattached video gets a fresh route");
 });
 
-test("in Safari, interrupted audio refreshes AudioContext via DOM query, rebinds active/reattached videos, and survives constructor errors", () => {
+test("in Safari, interrupted audio refreshes AudioContext via DOM query, rebinds active/reattached videos, and survives constructor errors", async () => {
   const navigator = { audioSession: { type: "auto" } };
   const contexts = [];
   let failNextContext = false;
@@ -242,7 +242,9 @@ test("in Safari, interrupted audio refreshes AudioContext via DOM query, rebinds
   // Interrupted context is refreshed on resumeAudio().
   contexts[0].state = "interrupted";
   navigator.audioSession.type = "auto";
-  safari.resumeAudio();
+  const pending = safari.resumeAudio();
+  assert.equal(typeof pending?.then, "function", "Play can wait for the replacement audio device");
+  await pending;
   assert.equal(contexts.length, 2, "created a fresh AudioContext");
   assert.equal(contexts[0].closed, true, "closed stale AudioContext");
   assert.equal(attachedGraph.ctx, contexts[1], "connected video rebound to fresh AudioContext");
@@ -321,6 +323,15 @@ test("in Safari, sound paused in the background is let go of and taken back, and
   await safari.restartSafariAudio({ fresh: true });
   assert.deepEqual(calls.splice(0), ["suspend as auto", "new", "resume as playback"]);
   assert.equal(contexts[0].state, "closed");
+});
+
+test("Safari stops waiting when the audio device never answers Play", { timeout: 2000 }, async () => {
+  const safari = copyOf(SAFARI);
+  const ctx = safari.audioContext();
+  ctx.state = "suspended";
+  ctx.resume = () => new Promise(() => {});
+  await safari.resumeAudio();
+  assert.equal(ctx.state, "suspended");
 });
 
 test("Chrome does not touch navigator.audioSession", () => {

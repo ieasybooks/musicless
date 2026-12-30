@@ -21,6 +21,9 @@ function observeWorkers() {
   globalThis.landingBenchmark = [];
   globalThis.Worker = class extends NativeWorker {
     constructor(url, options) {
+      // The page also starts classic encoder workers. Only the processing
+      // module loads the model and can run our top-level await.
+      if (options?.type !== 'module') return new NativeWorker(url, options);
       const source = `
         const fetchInput = self.fetch;
         self.fetch = async (input, init) => {
@@ -39,8 +42,8 @@ function observeWorkers() {
       this.addEventListener('message', ({ data }) => {
         if (data.type === 'capability') URL.revokeObjectURL(blob);
         if (data.type === 'done' || data.type === 'progress' || data.type === 'benchmark-fetch' || data.type === 'error') {
-          // Omit the exported audio's ArrayBuffer. Only measurements go in the report.
-          const { buffer, ...entry } = data;
+          // Neither the current Blob nor an older build's ArrayBuffer is a measurement.
+          const { blob, buffer, ...entry } = data;
           globalThis.landingBenchmark.push({ ...entry, ms: performance.now() });
         }
       });
@@ -73,10 +76,6 @@ async function attempt(context, url, file) {
       ...(error && { error: error.code }),
       firstOutputMs: first && started ? Math.round(first.ms - started.ms) : null,
       doneMs: done && started ? Math.round(done.ms - started.ms) : null,
-      windows: done?.windows ?? null,
-      separated: done?.separated ?? null,
-      changedWindows: done?.changedWindows ?? null,
-      fallbackWindows: done?.voiceWindows ?? null,
       modelRequests: events.filter(event => event.type === 'benchmark-fetch')
         .map(({ file, status, declaredBytes }) => ({ file, status, declaredBytes })),
     };
