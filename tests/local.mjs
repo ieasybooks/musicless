@@ -50,7 +50,9 @@ async function open(variant, query = "") {
 async function timeUntilOn(page, label, timeout = 60000) {
   const started = Date.now();
   await sleep(300);
-  const state = await waitFor(page, (s) => isOn(s) || s.status === "failed", { timeout, label });
+  // After a seek the button can still show On before the first hold.
+  // Check that separated audio covers the new position before recording.
+  const state = await waitFor(page, (s) => (isOn(s) && s.ahead > 0) || s.status === "failed", { timeout, label });
   return { ms: Date.now() - started, state };
 }
 

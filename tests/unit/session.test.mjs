@@ -755,6 +755,7 @@ test("rewinding into missing audio moves the fade ahead of the already scheduled
   assert.ok(next > ctx.currentTime + 6);
   const events = [];
   const gain = session.bus.gain;
+  assert.equal(gain.value, 0, "the next chunk must start silent even between sample frames");
   gain.cancelScheduledValues = time => events.push(["cancel", time]);
   gain.setValueAtTime = (level, time) => events.push(["set", level, time]);
   ctx.currentTime += 0.05;
