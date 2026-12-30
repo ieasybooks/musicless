@@ -126,6 +126,7 @@ export class Session {
     this.status = "off";
     this.graph = null;
     this.bus = null; // gain node of the current playback run, faded out on stop
+    this.fadeInStart = null; // first scheduled voice on this bus
     this.chunks = new Map(); // k -> { buffer, validFrom, cut, print }
     this.unchecked = new Set(); // chunks kept from an earlier worker, until the current one checked them
     this.sources = new Map(); // k -> AudioBufferSourceNode, or a StretchedPlayback (stretch.js)
@@ -146,6 +147,7 @@ export class Session {
     this.lastClock = -1;
     this.lastClockChange = 0;
     this.ctxClock = null; // { context, time, at, media } for Safari frozen-clock detection
+    this.pendingSeek = false; // Safari has not started the voice at the new position yet
     this.restoreSeek = null; // the player's initial seek on a restored Safari watch video
     this.resumeClock = null; // after hidden source disposal, verify the clock before letting video advance
     this.pictureWait = null; // then wait for the picture before starting the voice
@@ -178,6 +180,7 @@ export class Session {
           this.restoreSeek = null;
         }
       }
+      this.pendingSeek = false;
       this.cancelPictureWait();
       this.stopAll();
       this.requested = null; // the current chunk is needed from the new position
@@ -189,10 +192,16 @@ export class Session {
       // A restored seek may finish after Play. Check the picture now,
       // before the next 250 ms tick can miss the beginning of a word.
       if (restored && this.resumeClock && this.intent.wantsPlay) return this.tick();
+      // The picture can stall on the first Play even if the user paused
+      // while waiting for speech. Keep the correction separate from Play intent.
+      this.pendingSeek = IN_SAFARI && this.attached && !this.resumeClock;
       this.preparePlayback();
-      this.resync({ transition: true });
+      this.resync();
     });
     on("playing", () => {
+      // A seek can finish buffering before its speech is ready. Hold now
+      // instead of letting the picture advance until the next 250 ms tick.
+      if (this.attached && !video.paused && this.bufferedAhead() === 0) return this.tick();
       // Play can already have scheduled the first word. A second start a
       // few ms later mixes two offsets during the fade. Waiting clears the
       // anchor, so genuine buffering still starts a new voice.
@@ -484,6 +493,7 @@ export class Session {
   // Stop separating (the stream, scheduled audio and chunks); keeps on/off and routing.
   stopProcessing() {
     this.leavingGuarded = null;
+    this.pendingSeek = false;
     this.restoreSeek = null;
     this.cancelPictureWait();
     this.detach();
@@ -679,6 +689,12 @@ export class Session {
     if (!keepClock) this.ctxClock = null;
   }
 
+  fadeIn(bus, start) {
+    this.fadeInStart = start;
+    bus.gain.setValueAtTime(0, start);
+    bus.gain.linearRampToValueAtTime(1, start + FADE_IN_SECONDS);
+  }
+
   fadeOut(bus, sources, replacement) {
     this.trace({ e: "stop", n: sources.size });
     const busCtx = bus.context;
@@ -690,11 +706,18 @@ export class Session {
       const end = start + FADE_IN_SECONDS;
       bus.gain.setValueAtTime(1, start);
       bus.gain.linearRampToValueAtTime(0, end);
-      replacement.gain.setValueAtTime(0, start);
-      replacement.gain.linearRampToValueAtTime(1, end);
+      this.fadeIn(replacement, start);
+    } else if (now <= this.fadeInStart) {
+      stopAt = now; // a voice still waiting to start must never sound
     } else {
-      if (IN_SAFARI) bus.gain.cancelScheduledValues(now); // no pending fade-in after a stop
-      const end = this.bufferingEnd(busCtx, now, stopAt);
+      // A pending ramp can bring the old voice back to full volume after
+      // a stop. Shorten it to the level reached now, then fade from there.
+      const level = (now - this.fadeInStart) / FADE_IN_SECONDS;
+      if (level < 1) {
+        bus.gain.cancelScheduledValues(now);
+        bus.gain.linearRampToValueAtTime(level, now);
+      }
+      const end = level < 1 ? null : this.bufferingEnd(busCtx, now, stopAt);
       if (end !== null) {
         stopAt = Math.max(stopAt, end);
         bus.gain.setValueAtTime(1, end - FADE_SECONDS);
@@ -796,7 +819,7 @@ export class Session {
     }
     this.noteClock();
     if (DEBUG) this.stats.resyncs++;
-    if (IN_SAFARI || IN_FIREFOX) this.driftStrikes = 0;
+    this.driftStrikes = 0;
     this.recentDrift = [];
     this.trace({ e: "resync", rate: video.playbackRate });
     // The first frame already took the scheduling lead. Start immediately
@@ -816,7 +839,7 @@ export class Session {
     const context = this.graph.ctx;
     const now = context.currentTime;
     this.anchor = { context, ctx: now + (resume && !tail ? SCHEDULE_LEAD : 0), media, rate };
-    if (IN_SAFARI && transition) this.anchor.transitionStart = now;
+    if (IN_SAFARI && (transition || this.pendingSeek)) this.anchor.transitionStart = now;
     this.scheduleFrom(media, restored || tail > 0);
     if (resume && this.sources.has(chunkIndex(media))) this.measureStart(this.anchor);
   }
@@ -832,6 +855,7 @@ export class Session {
     next.gain.value = 0;
     next.connect(this.graph.output);
     this.bus = next;
+    this.fadeInStart = null;
     this.sources = new Map();
     this.recentDrift = [];
     this.anchor = {
@@ -878,9 +902,13 @@ export class Session {
     if (!this.bus) {
       // Each playback run fades in, so re-anchoring crossfades instead of cutting.
       this.bus = ctx.createGain();
-      this.bus.gain.setValueAtTime(0, when);
-      this.bus.gain.linearRampToValueAtTime(1, when + FADE_IN_SECONDS);
+      this.bus.gain.value = 0;
+      this.fadeIn(this.bus, when);
       this.bus.connect(this.graph.output);
+    } else if (when < this.fadeInStart) {
+      // After a rewind, the next chunk may have been ready before this one.
+      this.bus.gain.cancelScheduledValues(when);
+      this.fadeIn(this.bus, when);
     }
     let source;
     if (stretched) {
@@ -1341,6 +1369,8 @@ export class Session {
         }
       }
     }
+    // A queued pause or waiting event can discard the first anchor before the picture moves.
+    if (this.pendingSeek && needed && this.anchor && time > this.anchor.media) this.pendingSeek = false;
     this.update();
   }
 

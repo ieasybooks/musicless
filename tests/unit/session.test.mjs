@@ -202,6 +202,24 @@ test("a jump four chunks ahead and back can use the audio already prepared", () 
   jump(16);
 });
 
+test("after an uncached seek the picture waits for speech as soon as playback resumes", async () => {
+  const { session, video, engine } = sessionSandbox();
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  await flush();
+  Object.assign(video, { seeking: true, readyState: 1, currentTime: 150 });
+  video.dispatchEvent(new Event("seeking"));
+  video.dispatchEvent(new Event("waiting"));
+  assert.equal(video.paused, false, "the site can buffer the seek");
+  Object.assign(video, { seeking: false, readyState: 4 });
+  video.dispatchEvent(new Event("seeked"));
+  video.dispatchEvent(new Event("playing"));
+  assert.equal(video.paused, true, "held before the next timer tick");
+  assert.equal(session.intent.wantsPlay, true);
+  engine.deliver({ ...chunk(grid.chunkIndex(150)), streamId: session.workerId });
+  await flush();
+  assert.equal(video.paused, false);
+});
+
 test("a closed stream for the source still playing holds the video, then fails closed", () => {
   const { session, capture, advance } = sessionSandbox();
   assert.equal(session.attached, true);
@@ -750,12 +768,89 @@ test("a stale Firefox measurement cannot move the next voice", () => {
   assert.equal(session.anchor.startDelay, undefined);
 });
 
+for (const firefox of [false, true]) {
+  test(`${firefox ? "Firefox" : "Chrome"} cancels an upcoming voice before it can sound`, () => {
+    const { video, ctx, started, sound, poll } = afterStall({ firefox });
+    sound();
+    poll();
+    assert.ok(started[0].when > ctx.currentTime);
+    video.pause();
+    video.dispatchEvent(new Event("pause"));
+    assert.equal(started[0].source.stopped, ctx.currentTime);
+  });
+
+  test(`${firefox ? "Firefox" : "Chrome"} stops a voice that is still fading in`, () => {
+    const { session, ctx, video, sound, poll } = afterStall({ firefox });
+    sound();
+    poll();
+    const events = [];
+    const gain = session.bus.gain;
+    gain.cancelScheduledValues = time => events.push(["cancel", time]);
+    gain.linearRampToValueAtTime = (level, time) => events.push(["ramp", Math.round(level * 100), time]);
+    gain.setTargetAtTime = (target, time) => events.push(["fade", target, time]);
+    ctx.currentTime += 0.015;
+    video.seeking = true;
+    video.dispatchEvent(new Event("seeking"));
+    assert.deepEqual(events, [["cancel", ctx.currentTime], ["ramp", 50, ctx.currentTime], ["fade", 0, ctx.currentTime]]);
+  });
+}
+
+test("rewinding into missing audio moves the fade ahead of the already scheduled next chunk", async () => {
+  const { video, session, engine, ctx, started } = sessionSandbox({ video: { currentTime: 15 } });
+  engine.deliver({ ...chunk(1), streamId: session.workerId });
+  await flush();
+  Object.assign(video, { seeking: true, readyState: 1, currentTime: 5 });
+  video.dispatchEvent(new Event("seeking"));
+  Object.assign(video, { seeking: false, readyState: 4 });
+  video.dispatchEvent(new Event("seeked"));
+  const next = started.at(-1).when;
+  assert.ok(next > ctx.currentTime + 6);
+  const events = [];
+  const gain = session.bus.gain;
+  assert.equal(gain.value, 0, "the next chunk must start silent even between sample frames");
+  gain.cancelScheduledValues = time => events.push(["cancel", time]);
+  gain.setValueAtTime = (level, time) => events.push(["set", level, time]);
+  ctx.currentTime += 0.05;
+  video.currentTime += 0.05;
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  const { source, when } = started.at(-1);
+  assert.ok(when < next);
+  assert.deepEqual(events, [["cancel", when], ["set", 0, when]]);
+  ctx.currentTime++;
+  video.pause();
+  await flush();
+  assert.ok(source.stopped > ctx.currentTime, "active speech fades out on pause");
+});
+
+test("Chrome ignores a single clock spike after a seek even if one came before it", () => {
+  const { session, ctx, video, advance, engine } = sessionSandbox({ video: { currentTime: 2 } });
+  engine.deliver({ ...chunk(0), streamId: session.workerId });
+  const tick = (time) => {
+    advance(250);
+    ctx.currentTime += 0.25;
+    video.currentTime = time;
+    session.tick();
+  };
+  tick(2.32); // 70 ms ahead
+  video.seeking = true;
+  video.currentTime = 6;
+  video.dispatchEvent(new Event("seeking"));
+  video.seeking = false;
+  video.dispatchEvent(new Event("seeked"));
+  const voice = session.sources.get(0);
+  assert.ok(voice);
+  tick(6.32);
+  assert.equal(session.sources.get(0), voice, "the first spike after seeking is not persistent drift");
+  tick(6.57);
+  assert.notEqual(session.sources.get(0), voice, "two fresh readings still correct the drift");
+});
+
 test("Firefox never holds a fade open for a pause, a seek or a large clock error", () => {
-  for (const action of ["pause", "seek", "large drift", "still fading in"]) {
+  for (const action of ["pause", "seek", "large drift", "before start"]) {
     const { session, video, ctx, poll, sound, started } = afterStall();
     sound();
     poll();
-    const elapsed = action === "still fading in" ? 0.005 : 1;
+    const elapsed = action === "before start" ? 0.005 : 1;
     ctx.currentTime += elapsed;
     video.currentTime += elapsed + (action === "large drift" ? 0.1 : 0.021);
     let fadeAt;
@@ -763,7 +858,8 @@ test("Firefox never holds a fade open for a pause, a seek or a large clock error
     video.paused = action === "pause";
     video.seeking = action === "seek";
     video.dispatchEvent(new Event(video.paused ? "pause" : video.seeking ? "seeking" : "waiting"));
-    assert.equal(fadeAt, ctx.currentTime, action);
+    if (action === "before start") assert.equal(started[0].source.stopped, ctx.currentTime);
+    else assert.equal(fadeAt, ctx.currentTime, action);
     assert.ok(started[0].source.stopped <= ctx.currentTime + 0.032);
   }
 });
@@ -2649,6 +2745,62 @@ test("Safari play and playing share one voice even if the picture moves between 
   assert.ok(session.sources.get(k));
   assert.notEqual(session.sources.get(k), first);
 });
+
+// On iPhone the picture can still stall after a rewind, even if the user
+// paused during processing and waited several seconds before pressing Play.
+for (const [pause, stall, firstCheck, hold = 700] of [
+  ["queued pause", 76, 100, 30], ["waiting", 76, 100, 200],
+  ["automatic", 74, 210], ["automatic", 76, 70],
+  ["before seeked", 76, 19], ["before seeked", 91, 123], ["after seeked", 76, 70],
+]) {
+  test(`Safari keeps the seek correction on a ${stall} ms stall (${pause})`, async () => {
+    const { video, session, graph, advance, deliver } = safariChunks(112.6);
+    deliver(5); // the next chunk is cached, the one containing 56.2 s is not
+    Object.assign(video, { currentTime: 56.2, seeking: true });
+    video.dispatchEvent(new Event("seeking"));
+    // With a short hold, the browser delivers its pause after release.
+    if (pause !== "queued pause") await flush();
+    assert.ok(video.paused && session.intent.held);
+    const pauseWhileHeld = () => video.dispatchEvent(new CustomEvent("musicless:playback-intent", { detail: { playing: false } }));
+    if (pause === "before seeked") pauseWhileHeld();
+    video.seeking = false;
+    video.dispatchEvent(new Event("seeked"));
+    if (pause === "after seeked") pauseWhileHeld();
+    advance(hold);
+    graph.ctx.currentTime = hold / 1000;
+    deliver(4);
+    await flush();
+    if (pause === "before seeked" || pause === "after seeked") {
+      advance(5500);
+      graph.ctx.currentTime = 6.2;
+      session.tick();
+      assert.ok(video.paused && !session.intent.wantsPlay);
+      assert.equal(session.sources.size, 0, "silent until Play");
+      await video.play();
+      await flush();
+    }
+    if (pause === "waiting") video.dispatchEvent(new Event("waiting"));
+    video.dispatchEvent(new Event("playing"));
+    assert.equal(video.paused, false);
+    const start = graph.ctx.currentTime * 1000;
+    const position = () => {
+      const { ctx, media, correction, rate } = session.anchor;
+      const dt = graph.ctx.currentTime - ctx;
+      return media + dt * (dt < 0 && correction ? correction : rate);
+    };
+    assert.ok(Math.abs(position() - 56.2) < 0.001);
+    for (let ms = firstCheck; ms < 4600; ms += 250) {
+      advance(ms === firstCheck ? ms : 250);
+      graph.ctx.currentTime = (start + ms) / 1000;
+      video.currentTime = 56.2 + Math.max(0, ms - stall) / 1000;
+      const before = position();
+      session.tick();
+      assert.ok(Math.abs(position() - before) < 0.001, "speech must not jump back");
+    }
+    assert.ok(Math.abs(position() - video.currentTime) < 0.005);
+    assert.equal(session.pendingSeek, false, "the next Play is no longer a seek");
+  });
+}
 
 // Samples from the iPhone. The picture can stop a second time, several
 // hundred milliseconds after the new speed has taken effect.
