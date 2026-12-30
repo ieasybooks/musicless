@@ -57,8 +57,8 @@ test("site access believes what Safari allows, not only what it answers", async 
 });
 
 // background.js with Safari tabs and storage; returns what it opened or focused.
-async function background({ base = SAFARI, consented = false, access = false, tabs = [], active = null, startup = false, wokenBy = null } = {}) {
-  let onCreated, onInstalled, failures = 0;
+async function background({ base = SAFARI, consented = false, access = false, tabs = [], active = null, startup = false, wokenBy = null, window = null } = {}) {
+  let onCreated, onInstalled, receive, failures = 0;
   const addresses = new Map(tabs.map((tab) => [tab.id, tab.url]));
   let activeTab = active, opens = 100, now = 1_000_000;
   const session = {}, opened = [];
@@ -66,9 +66,10 @@ async function background({ base = SAFARI, consented = false, access = false, ta
     chrome: {
       runtime: {
         getURL: (file) => base + file, getManifest: () => manifest,
-        onInstalled: { addListener: (fn) => { onInstalled = fn; } }, onMessage: { addListener() {} },
+        onInstalled: { addListener: (fn) => { onInstalled = fn; } }, onMessage: { addListener: (fn) => { receive = fn; } },
       },
       permissions: { contains: async () => access },
+      windows: { getLastFocused: async () => window },
       storage: {
         sync: { get: async () => ({ consented }) },
         session: {
@@ -78,12 +79,13 @@ async function background({ base = SAFARI, consented = false, access = false, ta
       },
       tabs: {
         onCreated: { addListener: (fn) => { onCreated = fn; } },
-        query: async ({ url }) => [...addresses].filter(([, address]) => address === url)
-          .map(([id]) => ({ id, url, windowId: 1, active: id === activeTab })),
+        query: async ({ url, windowId }) => [...addresses].filter(([, address]) => address === url)
+          .map(([id]) => ({ id, url, windowId: 1, active: id === activeTab, ...tabs.find(t => t.id === id) }))
+          .filter(tab => windowId === undefined || tab.windowId === windowId),
         get: async () => { throw new Error("asking about a site's tab makes Safari prompt"); },
-        create: async ({ url }) => {
+        create: async ({ url, windowId }) => {
           if (failures && failures--) throw new Error("no window yet");
-          opened.push(["create", url]);
+          opened.push(["create", url, windowId]);
           addresses.set(++opens, url);
           activeTab = opens;
         },
@@ -105,6 +107,11 @@ async function background({ base = SAFARI, consented = false, access = false, ta
   // A tab is created without an address; Safari fills in its own pages' later.
   return {
     create: async ({ id, url, openerTabId }) => { addresses.set(id, url); activeTab = id; onCreated?.({ id, windowId: 1, openerTabId }); await flush(10); },
+    request: async (tab) => {
+      receive({ type: "open-welcome" }, { tab, frameId: 0, documentId: "watch" });
+      await flush();
+    },
+    session,
     activate: (id) => { activeTab = id; },
     install: async (reason) => { onInstalled({ reason }); await flush(10); },
     failNextOpen: () => { failures = 1; },
@@ -113,6 +120,44 @@ async function background({ base = SAFARI, consented = false, access = false, ta
     opened,
   };
 }
+
+test("a private Safari video opens setup in its own window even with a regular Welcome open", async () => {
+  const url = SAFARI + "welcome.html";
+  const regular = { id: 3, windowId: 1, incognito: false, url };
+  const request = { id: 12, windowId: 4, incognito: true };
+  const env = await background({ tabs: [regular] });
+  await env.request(request);
+  assert.deepEqual(env.opened, [["create", url, 4]]);
+  assert.deepEqual(plain(env.session["videoTab:4:true"]), { id: 12, frameId: 0, documentId: "watch" });
+
+  const other = { id: 5, windowId: 2, incognito: true, url };
+  const local = { id: 6, windowId: 4, incognito: true, url };
+  const sameId = { ...regular, windowId: 4 };
+  const reuse = await background({ tabs: [sameId, other, local] });
+  await reuse.request(request);
+  assert.deepEqual(reuse.opened, [["focus", 6]]);
+});
+
+test("Safari startup in Private Browsing ignores a hidden regular Welcome", async () => {
+  const url = SAFARI + "welcome.html";
+  const window = { id: 4, incognito: true };
+  for (const active of [false, true]) {
+    const tabs = [{ id: 3, windowId: 1, incognito: false, url, active }];
+    const env = await background({ tabs, window, startup: true });
+    assert.deepEqual(env.opened, [["create", url, 4]]);
+    assert.equal(env.session.nudgeAfter, undefined, "startup leaves the companion app's reminder available");
+  }
+  const local = { id: 6, windowId: 4, incognito: true, url, active: true };
+  const shown = await background({ tabs: [local], window, startup: true });
+  assert.deepEqual(shown.opened, []);
+});
+
+test("Safari also keeps setup reminders in the window that opened the tab", async () => {
+  const url = SAFARI + "welcome.html";
+  const env = await background({ tabs: [{ id: 3, windowId: 2, url }] });
+  await env.create({ id: 8 });
+  assert.deepEqual(env.opened, [["create", url, 1]]);
+});
 
 test("until Musicless is ready in Safari, a new tab brings the welcome page forward, less and less often", async () => {
   const env = await background({ tabs: [{ id: 3, url: `${SAFARI}welcome.html` }] });
@@ -133,13 +178,13 @@ test("until Musicless is ready in Safari, a new tab brings the welcome page forw
 
   const closed = await background();
   await closed.create({ id: 9 });
-  assert.deepEqual(closed.opened, [["create", `${SAFARI}welcome.html`]]);
+  assert.deepEqual(closed.opened, [["create", `${SAFARI}welcome.html`, 1]]);
 });
 
 test("tabs that open together bring the welcome page forward once", async () => {
   const env = await background();
   await Promise.all([env.create({ id: 9 }), env.create({ id: 10 })]);
-  assert.deepEqual(env.opened, [["create", `${SAFARI}welcome.html`]]);
+  assert.deepEqual(env.opened, [["create", `${SAFARI}welcome.html`, 1]]);
 });
 
 test("the welcome page's own tabs are no reason to nudge", async () => {
@@ -170,12 +215,12 @@ test("a welcome page that did not open is not counted", async () => {
   await env.create({ id: 9 });
   assert.deepEqual(env.opened, []);
   await env.create({ id: 10 });
-  assert.deepEqual(env.opened, [["create", `${SAFARI}welcome.html`]], "the next tab tries again at once");
+  assert.deepEqual(env.opened, [["create", `${SAFARI}welcome.html`, 1]], "the next tab tries again at once");
 });
 
 test("when Safari starts without an install event, the welcome page opens, unless it is in front", async () => {
   const cold = await background({ startup: true });
-  assert.deepEqual(cold.opened, [["create", `${SAFARI}welcome.html`]]);
+  assert.deepEqual(cold.opened, [["create", `${SAFARI}welcome.html`, undefined]]);
 
   await cold.create({ id: 9 }); // Continue in Safari, right after turning Musicless on
   assert.deepEqual(cold.opened.at(-1), ["focus", 101], "it does not use up the reminder for the app's tab");
@@ -200,19 +245,19 @@ test("no nudge once Musicless is on and allowed on YouTube, and no tab listener 
 test("an install opens the welcome page once: by itself, and in Safari by the nudge", async () => {
   const chrome = await background({ base: CHROME, consented: true });
   await chrome.install("install");
-  assert.deepEqual(chrome.opened, [["create", `${CHROME}welcome.html`]]);
+  assert.deepEqual(chrome.opened, [["create", `${CHROME}welcome.html`, undefined]]);
 
   const safari = await background({ startup: true });
   await safari.install("install");
-  assert.deepEqual(safari.opened, [["create", `${SAFARI}welcome.html`]]);
+  assert.deepEqual(safari.opened, [["create", `${SAFARI}welcome.html`, undefined]]);
 });
 
 // The welcome page or the popup with stand-in elements; `granted` is Safari's answer.
-function page(file, { granted, consented = false }) {
+function page(file, { granted, consented = false, failSave = false }) {
   const handlers = {}, elements = new Map(), stored = {}, tabCalls = [], rootClasses = [];
   const safariTexts = ["safari_setup_step", "safari_setup_heading"].map((key) => ({ dataset: { i18nSafari: key }, hidden: true, textContent: "" }));
   const el = (id) => ({
-    id, hidden: id === "accessDenied" || id === "accessHint", textContent: "", href: "https://www.youtube.com/", checked: true,
+    id, hidden: ["accessDenied", "accessHint", "consentError"].includes(id), textContent: "", href: "https://www.youtube.com/", checked: true,
     classList: { toggle() {} }, removeAttribute() {}, setAttribute() {}, focus() {},
     addEventListener(type, fn) { if (type === "click") handlers[id] = fn; },
   });
@@ -222,23 +267,66 @@ function page(file, { granted, consented = false }) {
     querySelector: () => el("q"),
     querySelectorAll: (selector) => (selector === "[data-i18n-safari]" ? safariTexts : []),
   };
-  load(file, {
+  const settings = { consented, autoStart: true };
+  const calls = [];
+  const globals = {
     document, window: { addEventListener() {} },
     localizePage() {}, localizeWithGlyph() {}, t: (k) => k,
-    loadSettings: async () => ({ consented, autoStart: true }), onSettingsChanged() {},
-    IN_SAFARI: true, hasSiteAccess: async () => false, onSiteAccessChanged() {},
-    requestSiteAccess: async () => granted,
+    settings, loadSettings: async () => settings, onSettingsChanged() {},
     chrome: {
       runtime: { getURL: (f) => SAFARI + f, getManifest: () => manifest },
+      permissions: {
+        request: async () => { calls.push("prompt"); return granted; },
+        contains: async () => calls.includes("prompt") && granted,
+      },
       storage: {
-        sync: { set: async (values) => Object.assign(stored, values) },
+        sync: { set: async (values) => {
+          calls.push("save");
+          if (failSave) { failSave = false; throw new Error("quota exceeded"); }
+          Object.assign(stored, values);
+          // Storage changes can reach this page later than the write resolves.
+        } },
         session: { get: async () => ({}), remove() {} },
         onChanged: { addListener() {} },
       },
-      tabs: { update: async (...args) => { tabCalls.push(["update", ...plain(args)]); } },
+      tabs: { getCurrent: async () => ({ id: 3, windowId: 1 }), update: async (...args) => { tabCalls.push(["update", ...plain(args)]); } },
     },
+  };
+  load(file, { ...globals, ...load("site-access.js", globals) });
+  return { handlers, elements, stored, tabCalls, rootClasses, safariTexts, calls };
+}
+
+for (const file of ["welcome.js", "popup.js"]) {
+  test(`${file} explains a failed consent save and allows a retry`, async () => {
+    const { handlers, elements, stored, calls } = page(file, { granted: true, failSave: true });
+    await flush();
+    const first = handlers.accept();
+    assert.equal(calls[0], "prompt", "request site access during the click");
+    await first;
+    assert.deepEqual(stored, {});
+    assert.equal(elements.get("consentError").hidden, false);
+    assert.equal(elements.get("accessDenied")?.hidden ?? true, true);
+    if (file === "popup.js") assert.equal(elements.get("settings").hidden, true);
+    await handlers.accept();
+    assert.equal(stored.consented, true);
+    assert.equal(elements.get("consentError").hidden, true);
+    if (file === "popup.js") assert.equal(elements.get("settings").hidden, false);
   });
-  return { handlers, elements, stored, tabCalls, rootClasses, safariTexts };
+
+  test(`${file} retries permission without waiting for the storage notification`, async () => {
+    const { handlers, calls } = page(file, { granted: false });
+    await flush();
+    await handlers.accept();
+    await handlers.accept();
+    assert.deepEqual(calls, ["prompt", "save", "prompt"]);
+  });
+
+  test(`${file} does not save consent again when only site access is missing`, async () => {
+    const { handlers, calls } = page(file, { granted: true, consented: true });
+    await flush();
+    await handlers.accept();
+    assert.deepEqual(calls, ["prompt"]);
+  });
 }
 
 test("in Safari the welcome page takes the companion app's look and words itself as setup's second step", () => {

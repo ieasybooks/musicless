@@ -14,7 +14,7 @@
 import { IN_FIREFOX, IN_SAFARI, isMuted, originalGain, releaseRoute, releaseSafariAudio, restartSafariAudio, resumeAudio, routeElement, setOriginalAudible } from "./audio.js";
 import { chunkIndex, chunkStart, OVERLAP_SAMPLES, RATE } from "./grid.js";
 import { createFailure } from "./failures.js";
-import { reloadPage } from "./navigation.js";
+import { reloadPage, videoTime } from "./navigation.js";
 import { PlaybackIntent } from "./playback-intent.js";
 import { scriptsRunSlowly } from "./script-speed.js";
 import { StretchedPlayback } from "./stretch.js";
@@ -370,7 +370,7 @@ export class Session {
       return;
     }
     if (this.failure?.action === "reload") {
-      reloadPage(this.video.currentTime);
+      reloadPage(videoTime(this.video));
       return;
     }
     this.failure = null;

@@ -174,9 +174,10 @@ export class Button {
     for (const host of document.querySelectorAll(MARKS.map((mark) => `.${mark}`).join())) host.classList.remove(...MARKS);
   }
 
-  constructor(video, session) {
+  constructor(video, session, openWelcome) {
     this.video = video;
     this.session = session;
+    this.openWelcome = openWelcome;
     this.retired = false;
     this.shownFailure = null;
     this.dismissed = false; // the user closed the dialog without choosing
@@ -184,7 +185,6 @@ export class Button {
     this.workingSince = null;
     this.source = null; // the video (its source URL) the first wait belongs to
     this.played = false; // its music has been removed at least once
-    this.leftAt = 0; // where the video was when its button opened setup
     this.host = null;
     this.marked = null; // [player, class]: YouTube's spinner shown for our wait, or hidden under the play button
     this.unseen = null; // YouTube's spinner, if it did not show when marked: ours is drawn instead
@@ -232,10 +232,8 @@ export class Button {
   activate() {
     if (this.retired) return;
     const status = this.session.status;
-    if (status === "setup") {
-      this.leftAt = this.video.currentTime;
-      openWelcome();
-    } else if (this.session.failure) this.openRecovery({ focus: true });
+    if (status === "setup") this.openWelcome(this.video);
+    else if (this.session.failure) this.openRecovery({ focus: true });
     else if (status === "blocked") {
       // What the tooltip says, "Restore original sound"; the click also lets
       // the page play sound, so the music is heard. The play button in the
@@ -646,15 +644,5 @@ export class Button {
     this.markHost(null);
     this.video.removeEventListener("play", this.onPlay);
     for (const part of [this.el, this.live, this.notice, this.tip, this.bezel]) part?.remove();
-  }
-}
-
-// Before the first run, the welcome page turns Musicless on (background.js opens
-// or focuses it).
-function openWelcome() {
-  try {
-    chrome.runtime.sendMessage({ type: "open-welcome" }).catch(() => {});
-  } catch {
-    // The extension was updated or removed under this page.
   }
 }

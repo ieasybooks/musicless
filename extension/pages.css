@@ -218,7 +218,7 @@ h1:focus-visible {
 :root.safari .welcome .access-hint:not([hidden]) + div { margin-top: 20px; }
 :root.safari .welcome .access-hint strong { display: block; font-weight: 600; color: var(--text); }
 :root.safari .welcome section .access-hint p { margin-top: 2px; font-size: 0.882em; }
-:root.safari .welcome #accessDenied { color: var(--alert); }
+:root.safari .welcome [role="alert"] { color: var(--alert); }
 :root.safari .welcome a:not(.button) { color: var(--text); text-decoration: none; }
 :root.safari .welcome a:not(.button):hover { text-decoration: underline; }
 :root.safari .welcome button.primary,
@@ -307,7 +307,7 @@ h1:focus-visible {
   cursor: pointer;
 }
 .popup .hint { color: var(--muted); text-wrap: pretty; }
-.popup #accessDenied { margin: 12px 0 0; }
+.popup #consent [role="alert"] { margin: 12px 0 0; }
 .popup .access-hint { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--text) 8%, transparent); }
 .popup .access-hint strong { display: block; font-weight: 600; }
 .popup .access-hint p { margin: 2px 0 0; color: var(--muted); }

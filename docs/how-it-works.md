@@ -195,13 +195,17 @@ same words and the same button). Until then Musicless reads no audio: capture
 keeps only format headers, no session routes or separates anything, and the
 button on the player ("Turn on Musicless", the note with a small dot) opens the
 first-run page. Opened that way, the page ends with **Back to the video**: the
-background script kept the tab, frame and document that asked. The video reloads
-where it was (on iPhone, YouTube empties the video of a tab that is left, so where
-it was when its button was tapped), including when muted, only if the original
-document is still active in that frame; then the page focuses that tab and
-closes. If the tab has navigated elsewhere, the new page is not reloaded. If the
-tab is gone, the first-run page stays and offers **Open YouTube**.
+background script kept the tab, frame and document that asked. Only that document
+remembers the requesting player, video and position. If the same video is still
+visible, it reloads. On a YouTube watch page the reload uses the current
+position, including a rewind to zero. While the player is still loading or showing
+an ad, it uses the position at setup instead. Shorts, live links and embeds
+reload without adding a timestamp. The setup page focuses that tab and closes.
+A different page or preview is left alone. If the tab is gone, the first-run
+page stays and offers **Open YouTube**.
 Neither focusing the tab nor messaging that document needs an extra permission.
+If saving consent fails, setup and the popup show an error and allow a retry.
+Once consent is saved, retrying Safari's site permission skips that write.
 A video whose audio went by before Musicless was turned on is not
 shown as a failure: its dialog says "Musicless is on" and offers **Reload page**.
 
@@ -412,7 +416,7 @@ video.
 | `intent.js` → content script | a `musicless:playback-intent` event on the `<video>` | the page's own `play()` or `pause()` | `playback-intent.js`: a boolean, nothing else |
 | Content script ⇄ `safari-silence.js` (Safari) | `video.dataset` (`musiclessNativeSilence`, `musiclessUserMuted`) | native silence active flag and logical user mute state | `session.js` re-asserts native silence and `video.muted = true` from the isolated world |
 | Content script → service worker | `chrome.runtime.sendMessage` | `engine-token`, `open-welcome`, `leave-enhanced-security` (reload this tab; Safari) | Only the extension's own scripts can send these |
-| First-run page → originating document | `chrome.tabs.sendMessage`, scoped by frame and document IDs | `reload` | The content script queues a position-preserving reload for its visible video and acknowledges whether it was scheduled; a missing receiver never triggers a tab-wide reload |
+| First-run page → originating document | `chrome.tabs.sendMessage`, scoped by frame and document IDs | `reload` | The content script queues a reload for its visible video, preserving the position on watch pages, and acknowledges whether it was scheduled. A missing receiver never triggers a tab-wide reload |
 | Content script → hidden frame | `postMessage` to the extension's origin, with a port | `musicless-port` (the token) | `separator.js`: the token, one connection |
 | Hidden frame → tab worker | `Worker.postMessage` | `port` (the content script's port and one to the model), `shared-model-failed` | — |
 | Tab worker → extension frame | Worker message with a reply port | `decode-audio` (a complete in-memory audio file) when WebCodecs is unavailable in the worker | Only the frame’s own worker supplies the request and receives the decoded PCM |
