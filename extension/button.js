@@ -205,12 +205,15 @@ export class Button {
       if (!this.retired && this.session.failure && this.dismissed) this.openRecovery({ focus: true });
     };
     video.addEventListener("play", this.onPlay);
-    // A tooltip in the player's own style, on hover and on keyboard focus.
+    // A tooltip in the player's own style, on hover and on keyboard focus. Touch
+    // does not show it: the finger covers it, and phones have no Alt key.
     this.tipText = html("span", {});
     this.tip = setLanguage(html("div", { className: "musicless-tip", hidden: true }, this.tipText,
       html("kbd", { className: "musicless-tip__key", dir: "ltr", textContent: SHORTCUT_KEYS })));
     this.tip.setAttribute("aria-hidden", "true");
-    this.el.addEventListener("pointerenter", () => this.showTip());
+    this.el.addEventListener("pointerenter", (event) => {
+      if (event.pointerType !== "touch") this.showTip();
+    });
     this.el.addEventListener("pointerleave", () => this.hideTip());
     this.el.addEventListener("focus", () => {
       if (this.el.matches(":focus-visible")) this.showTip();

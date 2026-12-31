@@ -150,15 +150,18 @@ iframe.musicless-engine {
 }
 .ytp-big-mode .musicless-tip { line-height: 22px; }
 
+/* The key reads left to right in Arabic too, so its own direction does not say
+   which side the words are on: the tooltip's does. */
 .musicless-tip__key {
   display: inline-block;
-  margin-inline-start: 10px;
+  margin-left: 10px;
   padding: 0 6px;
   border: 1px solid rgba(255, 255, 255, 0.3);
   border-radius: 4px;
   color: #fff;
   font: inherit;
 }
+.musicless-tip[dir="rtl"] .musicless-tip__key { margin: 0 10px 0 0; }
 /* The tooltip sits outside the fading bottom bar. Follow its hidden state
    even when the pointer stays over the invisible button. */
 .ytp-autohide:has(.musicless-btn[data-place="ytp"]) .musicless-tip {

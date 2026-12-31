@@ -35,7 +35,7 @@ Musicless
 **Subtitle** (limit 30 characters):
 
 ```text
-Remove music from YouTube
+Remove music from videos
 ```
 
 **Promotional Text** (limit 170 characters):
@@ -94,7 +94,7 @@ Musicless is an independent project and is not affiliated with or endorsed by Yo
 **Subtitle** (limit 30 characters):
 
 ```text
-إزالة الموسيقى من YouTube
+إزالة الموسيقى من الفيديوهات
 ```
 
 **Promotional Text** (limit 170 characters):
