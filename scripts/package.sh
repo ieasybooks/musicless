@@ -30,8 +30,18 @@ python3 - "$MODE" <<'PY'
 import hashlib, json, os, re, shutil, subprocess, sys, zipfile
 
 mode = sys.argv[1]
-BUILT = ["content.bundle.js", "model/spleeter-2stems.onnx", "vendor/ort.wasm.min.mjs",
-         "vendor/ort-wasm-simd-threaded.mjs", "vendor/ort-wasm-simd-threaded.wasm"]
+BUILT = [
+    "content.bundle.js",
+    "model/spleeter-2stems.onnx",
+    "vendor/ort.wasm.min.mjs",
+    "vendor/ort.webgpu.min.mjs",
+    "vendor/ort-wasm-simd-threaded.mjs",
+    "vendor/ort-wasm-simd-threaded.wasm",
+    "vendor/ort-wasm-simd-threaded.jsep.mjs",
+    "vendor/ort-wasm-simd-threaded.jsep.wasm",
+    "vendor/ort-wasm-simd-threaded.asyncify.mjs",
+    "vendor/ort-wasm-simd-threaded.asyncify.wasm",
+]
 SAFARI_ONLY = {"safari-silence.js"}
 for name in BUILT:
     if not os.path.isfile(os.path.join("extension", name)):

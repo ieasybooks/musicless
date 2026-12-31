@@ -18,7 +18,11 @@ export function firefoxManifest(chrome) {
   const firefox = {};
   for (const [key, value] of Object.entries(chrome)) {
     if (key === "minimum_chrome_version") continue;
-    firefox[key] = key === "background" ? { scripts: [value.service_worker], type: value.type } : value;
+    if (key === "permissions") {
+      firefox[key] = value.filter((permission) => permission !== "offscreen");
+    } else {
+      firefox[key] = key === "background" ? { scripts: [value.service_worker], type: value.type } : value;
+    }
   }
   firefox.browser_specific_settings = { gecko: {
     id: GECKO_ID,

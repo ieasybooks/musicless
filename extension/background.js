@@ -152,18 +152,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "gpu-status") {
-    findOffscreenClient().then(async (client) => {
-      if (!client) {
-        sendResponse({ loaded: false, backend: null });
-        return;
+    (async () => {
+      if (chrome.offscreen) {
+        const client = await findOffscreenClient();
+        if (!client) return { loaded: false, backend: null };
       }
       try {
         const res = await chrome.runtime.sendMessage({ type: "offscreen-gpu-status" });
-        sendResponse(res ?? { loaded: false, backend: null });
+        return res ?? { loaded: false, backend: null };
       } catch {
-        sendResponse({ loaded: false, backend: null });
+        return { loaded: false, backend: null };
       }
-    });
+    })().then(sendResponse, () => sendResponse({ loaded: false, backend: null }));
     return true;
   }
   if (message?.type !== "engine-token") return;

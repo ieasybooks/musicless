@@ -106,6 +106,7 @@ export function createModel({ onIdle } = {}) {
   let gpuState = null;
   let backend = null;
   let loading = null;
+  let loadGeneration = 0;
   let releasing = null;
   let seconds = null;
   let busy = false;
@@ -150,6 +151,7 @@ export function createModel({ onIdle } = {}) {
 
   async function releaseSession({ destroyDevice = true } = {}) {
     clearIdleTimer();
+    loadGeneration++;
     if (releasing) return releasing;
     const prevSession = session;
     const shouldDestroyGpu = destroyDevice || !!gpuState?.getError();
@@ -218,36 +220,60 @@ export function createModel({ onIdle } = {}) {
       scheduleIdleRelease();
       return Promise.resolve(seconds);
     }
-    loading ??= (async () => {
-      if (releasing) await releasing;
-      const started = performance.now();
-      const tryWebGpu = !forceWasm && performance.now() >= webgpuDisabledUntil;
-      if (tryWebGpu) {
-        try {
-          const result = await createWebGpuSession();
-          if (result) {
-            session = result.session;
-            gpuState = result.state;
-            backend = "webgpu";
-            console.info("[Musicless GPU] ONNX Runtime WebGPU active");
+    if (!loading) {
+      const generation = loadGeneration;
+      const task = (async () => {
+        if (releasing) await releasing;
+        if (generation !== loadGeneration) throw new Error("Model released during load");
+        const started = performance.now();
+        const tryWebGpu = !forceWasm && performance.now() >= webgpuDisabledUntil;
+        let nextSession = null;
+        let nextGpuState = null;
+        let nextBackend = null;
+        if (tryWebGpu) {
+          try {
+            const result = await createWebGpuSession();
+            if (result) {
+              nextSession = result.session;
+              nextGpuState = result.state;
+              nextBackend = "webgpu";
+            }
+          } catch (err) {
+            webgpuDisabledUntil = performance.now() + WEBGPU_RETRY_COOLDOWN_MS;
+            console.warn("[Musicless GPU] WebGPU unavailable or out of VRAM, falling back to WASM:", err?.message || err);
           }
-        } catch (err) {
-          webgpuDisabledUntil = performance.now() + WEBGPU_RETRY_COOLDOWN_MS;
-          console.warn("[Musicless GPU] WebGPU unavailable or out of VRAM, falling back to WASM:", err?.message || err);
         }
-      }
-      if (!session) {
-        session = await createWasmSession();
-        backend = "wasm";
-        console.info("[Musicless GPU] ONNX Runtime WASM fallback active");
-      }
-      seconds = (performance.now() - started) / 1000;
-      scheduleIdleRelease();
-      return seconds;
-    })().catch((error) => {
-      loading = null; // a later request may try again
-      throw error;
-    });
+        if (generation !== loadGeneration) {
+          if (nextSession) {
+            try { await nextSession.release(); } catch {}
+          }
+          if (nextGpuState && nextGpuState !== gpuState) nextGpuState.destroy();
+          throw new Error("Model released during load");
+        }
+        if (!nextSession) {
+          nextSession = await createWasmSession();
+          nextBackend = "wasm";
+          if (generation !== loadGeneration) {
+            try { await nextSession.release(); } catch {}
+            throw new Error("Model released during load");
+          }
+        }
+        session = nextSession;
+        if (nextGpuState) gpuState = nextGpuState;
+        backend = nextBackend;
+        console.info(
+          backend === "webgpu"
+            ? "[Musicless GPU] ONNX Runtime WebGPU active"
+            : "[Musicless GPU] ONNX Runtime WASM fallback active",
+        );
+        seconds = (performance.now() - started) / 1000;
+        scheduleIdleRelease();
+        return seconds;
+      })().finally(() => {
+        if (loading === task) loading = null;
+      });
+      loading = task;
+    }
     return loading;
   }
 
@@ -333,7 +359,7 @@ export function createModel({ onIdle } = {}) {
       return backend;
     },
     get busy() {
-      return busy || queue.length > 0;
+      return busy || loading !== null || queue.length > 0;
     },
     // magnitude: Float32Array shaped INPUT_SHAPE. Resolves to { mask, ms }.
     run(magnitude, priority) {

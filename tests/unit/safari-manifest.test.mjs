@@ -9,9 +9,10 @@ const backgroundSource = readFileSync(new URL("../../extension/background.js", i
 
 test("Safari's manifest is Chrome's with a non-persistent classic event page, safari-silence.js, and no minimum_chrome_version", () => {
   const safari = safariManifest(chrome);
-  const { background, content_scripts: safariScripts, ...rest } = safari;
-  const { background: chromeBackground, content_scripts: chromeScripts, minimum_chrome_version: _, ...shared } = chrome;
+  const { background, content_scripts: safariScripts, permissions, ...rest } = safari;
+  const { background: chromeBackground, content_scripts: chromeScripts, minimum_chrome_version: _, permissions: chromePermissions, ...shared } = chrome;
   assert.deepEqual(rest, shared, "everything else as it is");
+  assert.deepEqual(permissions, chromePermissions.filter((p) => p !== "offscreen"));
   assert.deepEqual(background, { scripts: [chromeBackground.service_worker], persistent: false });
   assert.equal("minimum_chrome_version" in safari, false);
   assert.equal("type" in background, false);

@@ -17,6 +17,8 @@ export function safariManifest(chrome) {
     if (key === "minimum_chrome_version") continue;
     if (key === "background") {
       safari[key] = { scripts: [value.service_worker], persistent: false };
+    } else if (key === "permissions") {
+      safari[key] = value.filter((permission) => permission !== "offscreen");
     } else if (key === "content_scripts") {
       safari[key] = value.map((entry) => (
         entry.world === "MAIN" ? { ...entry, js: [...entry.js, "safari-silence.js"] } : entry

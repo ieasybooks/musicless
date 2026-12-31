@@ -401,3 +401,133 @@ test("model-worker shuts down when all clients disconnect and handles status wit
   assert.deepEqual(plain(hostMessages), [{ type: "idle-shutdown" }]);
   assert.ok(typeof onIdleCb === "function");
 });
+
+test("background gpu-status falls back to runtime message when offscreen API is absent (Firefox/Safari)", async () => {
+  let onMessage;
+  const sentMessages = [];
+  let replyPayload = { loaded: true, backend: "webgpu" };
+
+  load("background.js", {
+    self: { addEventListener() {} },
+    setTimeout,
+    chrome: {
+      runtime: {
+        getURL: (file) => `moz-extension://test/${file}`,
+        onInstalled: { addListener() {} },
+        onMessage: { addListener: (fn) => { onMessage = fn; } },
+        sendMessage: async (msg) => {
+          sentMessages.push(msg);
+          if (replyPayload instanceof Error) throw replyPayload;
+          return replyPayload;
+        },
+      },
+      storage: { local: { get: async () => ({ engineToken: "tok" }), set: async () => {} } },
+    },
+  });
+
+  const activeReply = await new Promise((resolve) => {
+    assert.equal(onMessage({ type: "gpu-status" }, {}, resolve), true);
+  });
+  assert.deepEqual(plain(activeReply), { loaded: true, backend: "webgpu" });
+  assert.deepEqual(plain(sentMessages), [{ type: "offscreen-gpu-status" }]);
+
+  replyPayload = new Error("Receiving end does not exist");
+  const idleReply = await new Promise((resolve) => {
+    assert.equal(onMessage({ type: "gpu-status" }, {}, resolve), true);
+  });
+  assert.deepEqual(plain(idleReply), { loaded: false, backend: null });
+});
+
+test("model.release during an in-flight load cleans up the superseded session and GPUDevice", async () => {
+  const resolvers = [];
+  const sessions = [];
+  const devices = [];
+  const ort = {
+    env: { wasm: {} },
+    Tensor: class { dispose() {} },
+    InferenceSession: {
+      create: () => new Promise((resolve) => {
+        const s = { id: sessions.length + 1, released: false, async release() { this.released = true; } };
+        sessions.push(s);
+        resolvers.push(() => resolve(s));
+      }),
+    },
+  };
+  const { createModel } = load("model.js", {
+    ort,
+    BINS: 4,
+    FRAMES: 4,
+    URL,
+    performance,
+    navigator: {
+      hardwareConcurrency: 4,
+      gpu: {
+        requestAdapter: async () => ({
+          limits: {},
+          requestDevice: async () => {
+            const d = {
+              id: devices.length + 1,
+              destroyed: false,
+              queue: { onSubmittedWorkDone: async () => {} },
+              lost: new Promise(() => {}),
+              addEventListener() {},
+              pushErrorScope() {},
+              popErrorScope: async () => null,
+              destroy() { this.destroyed = true; },
+            };
+            devices.push(d);
+            return d;
+          },
+        }),
+      },
+    },
+    console: { info() {}, warn() {} },
+    setTimeout: () => 1,
+    clearTimeout() {},
+  }, { rewrite: rewriteModel });
+
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  const m = createModel();
+  const p1 = m.load();
+  await tick();
+  assert.equal(m.busy, true, "model.busy must be true while load is in flight");
+
+  await m.release({ destroyDevice: true });
+  const p2 = m.load();
+  await tick();
+  assert.equal(resolvers.length, 2);
+
+  resolvers[0]();
+  await assert.rejects(p1, /released during load/i);
+  assert.equal(sessions[0].released, true, "superseded session must be released");
+  assert.equal(devices[0].destroyed, true, "superseded GPUDevice must be destroyed");
+
+  resolvers[1]();
+  await p2;
+  assert.equal(m.busy, false, "model.busy must clear once load completes");
+
+  await m.release({ destroyDevice: true });
+  assert.equal(sessions[1].released, true);
+  assert.equal(devices[1].destroyed, true);
+});
+
+test("Firefox/Safari manifests strip Chrome-only offscreen permission and package.sh includes WebGPU runtime", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { firefoxManifest } = await import("../../tools/firefox-manifest.mjs");
+  const { safariManifest } = await import("../../tools/safari-manifest.mjs");
+  const manifest = JSON.parse(readFileSync(new URL("../../extension/manifest.json", import.meta.url), "utf8"));
+
+  assert.equal(firefoxManifest(manifest).permissions.includes("offscreen"), false);
+  assert.equal(safariManifest(manifest).permissions.includes("offscreen"), false);
+
+  const pkg = readFileSync(new URL("../../scripts/package.sh", import.meta.url), "utf8");
+  for (const required of [
+    "vendor/ort.webgpu.min.mjs",
+    "vendor/ort-wasm-simd-threaded.jsep.mjs",
+    "vendor/ort-wasm-simd-threaded.jsep.wasm",
+    "vendor/ort-wasm-simd-threaded.asyncify.mjs",
+    "vendor/ort-wasm-simd-threaded.asyncify.wasm",
+  ]) {
+    assert.ok(pkg.includes(required), `scripts/package.sh BUILT must include ${required}`);
+  }
+});

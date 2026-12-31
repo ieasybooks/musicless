@@ -8,6 +8,32 @@
 const IN_SAFARI = new URL(import.meta.url).protocol === "safari-web-extension:";
 const HANDSHAKE_TIMEOUT_MS = 2000;
 let taken = false;
+let fallbackModel = null;
+
+// Answer GPU status queries on browsers without chrome.offscreen (Firefox
+// SharedWorker and Safari dedicated Worker).
+chrome.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "offscreen-gpu-status" || !fallbackModel) return;
+  const channel = new MessageChannel();
+  let settled = false;
+  const finish = (payload) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    channel.port1.close();
+    sendResponse(payload);
+  };
+  const timer = setTimeout(() => finish({ loaded: true, backend: null }), 1000);
+  channel.port1.onmessage = ({ data }) => {
+    if (data?.type === "status") finish({ loaded: !!data.backend, backend: data.backend ?? null });
+  };
+  try {
+    fallbackModel.postMessage({ type: "status" }, [channel.port2]);
+  } catch {
+    finish({ loaded: false, backend: null });
+  }
+  return true;
+});
 
 function float32ToBase64(array) {
   const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
@@ -118,8 +144,12 @@ async function connectSharedModel(token, tabWorker) {
   const channel = new MessageChannel();
   const Model = IN_SAFARI ? Worker : SharedWorker;
   const model = new Model(new URL("./model-worker.js", import.meta.url), { type: "module", name: "musicless-model" });
-  model.addEventListener("error", () => tabWorker.postMessage({ type: "shared-model-failed" }));
-  (model.port ?? model).postMessage({ type: "client" }, [channel.port2]);
+  fallbackModel = model.port ?? model;
+  model.addEventListener("error", () => {
+    fallbackModel = null;
+    tabWorker.postMessage({ type: "shared-model-failed" });
+  });
+  fallbackModel.postMessage({ type: "client" }, [channel.port2]);
   return channel.port1;
 }
 
