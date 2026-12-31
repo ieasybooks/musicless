@@ -211,6 +211,52 @@ try {
     return state;
   });
 
+  await step("the tooltip keeps the shortcut's key apart from the words in both directions", async () => {
+    await playerUI(page);
+    const gaps = await page.evaluate(() => {
+      const { control } = window.ui;
+      control.showTip();
+      return Object.fromEntries([["ltr", "Remove music"], ["rtl", "إزالة الموسيقى"]].map(([direction, words]) => {
+        control.tip.dir = direction;
+        control.tipText.textContent = words;
+        const text = control.tipText.getBoundingClientRect();
+        const key = control.tip.querySelector(".musicless-tip__key").getBoundingClientRect();
+        const tip = control.tip.getBoundingClientRect();
+        return [direction, direction === "ltr"
+          ? { between: key.left - text.right, edge: tip.right - key.right }
+          : { between: text.left - key.right, edge: key.left - tip.left }];
+      }));
+    });
+    for (const { between, edge } of Object.values(gaps)) {
+      assert(Math.abs(between - 10) < 1 && Math.abs(edge - 9) < 1, JSON.stringify(gaps));
+    }
+    return gaps;
+  });
+
+  await step("a finger on the button shows no tooltip; a mouse still does", async () => {
+    await playerUI(page);
+    await page.mouse.move(1, 1);
+    const box = await (await page.$(".musicless-btn")).boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.evaluate(() => {
+      window.ui.pointers = [];
+      window.ui.control.el.addEventListener("pointerenter", event => { window.ui.pointers.push(event.pointerType); });
+    });
+    const tipHidden = () => page.evaluate(() => window.ui.control.tip.hidden);
+    await page.touchscreen.touchStart(x, y);
+    const held = await tipHidden();
+    await page.touchscreen.touchEnd();
+    const released = await tipHidden();
+    await page.mouse.move(x, y);
+    const hovered = await tipHidden();
+    await page.mouse.move(1, 1);
+    const left = await tipHidden();
+    const pointers = await page.evaluate(() => window.ui.pointers);
+    assert.deepEqual(pointers, ["touch", "mouse"]);
+    assert.deepEqual({ held, released, hovered, left }, { held: true, released: true, hovered: false, left: true });
+    return { pointers };
+  });
+
   await step("Space after a mouse click on the toggle or the dialog goes to the page, not to the toggle", async () => {
     await playerUI(page);
     await page.evaluate(() => {
