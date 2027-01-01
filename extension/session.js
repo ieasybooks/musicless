@@ -43,6 +43,8 @@ const RESUME_PROGRESS = 0.024; // seconds of progress, past the brief 17–21 ms
 const FADE_IN_SECONDS = 0.01;
 const SCHEDULE_LEAD = 0.010; // seconds of headroom when starting a voice
 const STALL_MS = 400; // playing, but the clock has not moved for this long
+const BUSY_MS = 30; // a check this late means the page kept the main thread busy
+const FRESH_CLOCK_MS = 100; // then the audio clock is up to date well within this
 const FROZEN_CTX_MS = 1000; // Safari: running AudioContext whose clock never moved while video advanced
 const MAX_AUDIO_RESTARTS = 2; // fail closed if restarted contexts stay frozen
 // Safari's ManagedMediaSource lets the player load up to 30 s ahead, then not
@@ -788,7 +790,29 @@ export class Session {
     const samples = new Float32Array(meter.fftSize);
     element.connect(meter);
     this.noteClock();
+    // While the page's own code keeps the main thread busy, Firefox leaves the
+    // audio clock where it was. Its first update afterwards can still carry the
+    // old time; the second is current. A voice scheduled on the old time starts
+    // late and stays late until the next chunk, so wait for both updates. A page
+    // that is busy again and again waits no more than three times, and a hidden
+    // one, whose timers are always late, not at all.
+    let checked = performance.now();
+    let stale = null;
+    let waits = 0;
+    const clockIsStale = () => {
+      const now = performance.now();
+      const late = now - checked > BUSY_MS;
+      checked = now;
+      if (late && !document.hidden && waits++ < 3) stale = { time: ctx.currentTime, updates: 0, until: now + FRESH_CLOCK_MS };
+      else if (stale && ctx.currentTime !== stale.time) {
+        stale.time = ctx.currentTime;
+        stale.updates++;
+      }
+      if (stale && (stale.updates >= 2 || now >= stale.until)) stale = null;
+      return stale !== null;
+    };
     const timer = setInterval(() => {
+      if (clockIsStale()) return;
       meter.getFloatTimeDomainData(samples);
       if (this.video.currentTime !== wait.media || samples.some((sample) => sample !== 0)) {
         this.resync({ soundReturned: true });
