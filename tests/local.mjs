@@ -195,7 +195,7 @@ for (const variant of VARIANTS) {
       await seek(page, t);
       await sleep(300);
     }
-    await seek(page, 125);
+    await seek(page, 150); // voice in every media set
     const scrub = await timeUntilOn(page, "after scrubbing");
     const a = await listen(page, `${variant}-scrub`, 10);
     report.record(`${tag} seeks within the chunks kept, and scrubbing`, ahead.ms < 1500 && back.ms < 1500 && holds === 0 && good(a),

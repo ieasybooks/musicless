@@ -41,6 +41,7 @@ Turn it on and watch
 • Choose Turn on Musicless after installation. Musicless then removes music automatically. If YouTube was already open, reload that page.
 • Give it a few seconds at the start of each video. You’ll see Removing music while you wait. Jumping ahead may cause another short pause.
 • Select the crossed-out music note in the video to Restore original sound. Select it again to Remove music.
+• On a computer, press Alt+M (Option+M on a Mac) to do the same for the video you are watching.
 • To choose videos yourself, open Musicless from your browser’s extensions menu and turn off Remove music by default. The default applies to every video you open, leaving the current video alone. The player button changes only that video.
 
 Your usual controls still work: volume, mute, fullscreen and playback speed. You can jump to another part of the video, watch Shorts or live streams, and use supported YouTube videos on other websites. On Android, Musicless works in Firefox, Brave Nightly and Vivaldi.
@@ -196,7 +197,7 @@ There is no "100% music-free" claim.
 
 | File | What it shows | Caption |
 | --- | --- | --- |
-| `en-1-music-removed.png` | Musicless's struck note in YouTube's control bar, its tooltip "Restore original sound" | Removes most of the music. Keeps the voices. |
+| `en-1-music-removed.png` | Musicless's struck note in YouTube's control bar, its tooltip "Restore original sound" with the Alt+M shortcut | Removes most of the music. Keeps the voices. |
 | `en-2-turn-on-once.png` | The first-run page: the disclosure and Turn on Musicless | Turn it on once. Then it works by itself. |
 | `en-3-you-choose.png` | The recovery dialog: Couldn’t remove the music, Play original sound, Try again | If the music can’t be removed, the video waits for you. |
 | `en-4-one-setting.png` | The toolbar popup: the one setting and Help | One setting. Everything runs on your device. |
