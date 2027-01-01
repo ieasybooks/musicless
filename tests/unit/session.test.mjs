@@ -914,26 +914,96 @@ test("a Firefox stall detected by a tick also waits and resumes at the new speed
 
 // Firefox leaves the audio clock still while the page keeps the main thread
 // busy, and its first update afterwards can carry the old time.
-test("Firefox waits for a current audio clock after the page was busy", () => {
-  const { ctx, started, advance, poll, sound, meters } = afterStall();
-  const old = ctx.currentTime;
-  const step = (time) => {
-    advance(8);
-    ctx.currentTime = time;
-    poll();
-  };
+test("Firefox starts at once when a check is no more than 30 ms late", () => {
+  const { started, advance, poll, sound } = afterStall();
   sound();
-  advance(220);
+  advance(30);
   poll();
-  assert.equal(started.length, 0, "the clock has not moved yet");
-  step(old + 0.02);
-  assert.equal(started.length, 0, "the first update can be old");
-  step(old + 0.02);
-  assert.equal(started.length, 0);
-  step(old + 0.25);
   assert.equal(started.length, 1);
-  assert.equal(started[0].when, old + 0.25 + 0.01);
-  assert.equal(meters.size, 0);
+});
+
+for (const busy of [31, 220]) {
+  test(`Firefox waits for a current audio clock after the page was busy for ${busy} ms`, () => {
+    const { ctx, started, advance, poll, sound, meters } = afterStall();
+    const old = ctx.currentTime;
+    const step = (time) => {
+      advance(8);
+      ctx.currentTime = time;
+      poll();
+    };
+    sound();
+    advance(busy);
+    poll();
+    assert.equal(started.length, 0, "the clock has not moved yet");
+    step(old + 0.02);
+    assert.equal(started.length, 0, "the first update can be old");
+    step(old + 0.02);
+    assert.equal(started.length, 0);
+    step(old + 0.25);
+    assert.equal(started.length, 1);
+    assert.equal(started[0].when, old + 0.25 + 0.01);
+    assert.equal(meters.size, 0);
+  });
+}
+
+// The event and the tick can come before the check's own timer, or between its runs.
+test("Firefox keeps waiting for a current audio clock when the picture moves first", () => {
+  for (const timerFirst of [true, false]) {
+    const { session, ctx, video, started, advance, poll } = afterStall();
+    const old = ctx.currentTime;
+    const notify = () => {
+      video.dispatchEvent(new Event("timeupdate"));
+      session.tick();
+    };
+    advance(220);
+    if (timerFirst) poll();
+    video.currentTime += 0.01;
+    notify();
+    assert.equal(started.length, 0, "the clock has not moved yet");
+    advance(8);
+    ctx.currentTime = old + 0.02;
+    notify();
+    assert.equal(started.length, 0, "the first update can be old");
+    advance(8);
+    ctx.currentTime = old + 0.25;
+    poll();
+    assert.equal(started.length, 1);
+    assert.equal(started[0].when, old + 0.25 + 0.01);
+  }
+});
+
+test("a Firefox tick leaves a start that is being checked alone", () => {
+  // The sound returns 400 ms after the picture stopped, in a busy spell. A tick
+  // comes during the wait, or just before the check that would end it.
+  for (const end of ["during", "updated", "deadline", "hidden"]) {
+    const { session, env, ctx, started, advance, poll, sound, meters } = afterStall();
+    for (let i = 0; i < 44; i++) {
+      advance(8);
+      poll();
+    }
+    sound();
+    advance(48);
+    poll();
+    assert.equal(started.length, 0);
+    for (let i = 0; i < { updated: 1, deadline: 12 }[end]; i++) {
+      advance(8);
+      if (end === "updated") ctx.currentTime += 0.02;
+      poll();
+    }
+    assert.equal(started.length, 0);
+    advance(6);
+    if (end !== "deadline") ctx.currentTime += 0.02;
+    if (end === "hidden") env.document.hidden = true;
+    session.tick();
+    assert.equal(meters.size, 1, end);
+    for (let i = 0; i < 2; i++) {
+      advance(8);
+      ctx.currentTime += 0.02;
+      poll();
+    }
+    assert.equal(started.length, 1, end);
+    assert.equal(started[0].offset, 8, "from where the picture stands");
+  }
 });
 
 test("Firefox starts speech even if the page stays busy, the clock stands still or the tab is hidden", () => {
@@ -964,6 +1034,16 @@ test("Firefox starts speech even if the page stays busy, the clock stands still 
   hidden.advance(1000);
   hidden.poll();
   assert.equal(hidden.started.length, 1);
+
+  const hiddenLater = afterStall();
+  hiddenLater.sound();
+  hiddenLater.advance(220);
+  hiddenLater.poll();
+  assert.equal(hiddenLater.started.length, 0);
+  hiddenLater.env.document.hidden = true;
+  hiddenLater.advance(8); // the next check can be a second away
+  hiddenLater.poll();
+  assert.equal(hiddenLater.started.length, 1);
 });
 
 test("Firefox cancels its post-buffer check when playback stops or stays frozen", () => {

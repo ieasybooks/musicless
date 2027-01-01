@@ -795,11 +795,12 @@ export class Session {
     // old time; the second is current. A voice scheduled on the old time starts
     // late and stays late until the next chunk, so wait for both updates. A page
     // that is busy again and again waits no more than three times, and a hidden
-    // one, whose timers are always late, not at all.
+    // one, whose timers are always late, not at all. An event or a tick can run
+    // before this timer, so resync asks too.
     let checked = performance.now();
     let stale = null;
     let waits = 0;
-    const clockIsStale = () => {
+    wait.clockIsStale = () => {
       const now = performance.now();
       const late = now - checked > BUSY_MS;
       checked = now;
@@ -808,11 +809,11 @@ export class Session {
         stale.time = ctx.currentTime;
         stale.updates++;
       }
-      if (stale && (stale.updates >= 2 || now >= stale.until)) stale = null;
+      if (stale && (document.hidden || stale.updates >= 2 || now >= stale.until)) stale = null;
       return stale !== null;
     };
     const timer = setInterval(() => {
-      if (clockIsStale()) return;
+      if (wait.clockIsStale()) return;
       meter.getFloatTimeDomainData(samples);
       if (this.video.currentTime !== wait.media || samples.some((sample) => sample !== 0)) {
         this.resync({ soundReturned: true });
@@ -829,9 +830,12 @@ export class Session {
   resync({ soundReturned = false, transition = false } = {}) {
     const video = this.video;
     const wait = this.buffering;
-    if (wait && this.attached && !soundReturned && !video.paused && !video.seeking && video.currentTime === wait.media) {
-      if (!wait.cancel && video.readyState >= 3) this.waitForPlayback(wait);
-      return;
+    if (wait && this.attached && !soundReturned && !video.paused && !video.seeking) {
+      if (video.currentTime === wait.media) {
+        if (!wait.cancel && video.readyState >= 3) this.waitForPlayback(wait);
+        return;
+      }
+      if (wait.clockIsStale?.()) return; // the check above starts the voice
     }
     this.stopAll({ keepClock: true });
     if (!this.on || this.failure || !this.attached || video.paused || video.seeking || video.readyState < 3) return;
@@ -1317,7 +1321,8 @@ export class Session {
     const now = performance.now();
     if (video.currentTime !== this.lastClock) this.noteClock();
     if (video.paused && (this.sources.size || this.buffering)) this.stopAll();
-    const stalled = !video.paused && (video.readyState < 3 || now - this.lastClockChange > STALL_MS);
+    const stalled = !video.paused && (video.readyState < 3 ||
+      (now - this.lastClockChange > STALL_MS && !this.buffering?.cancel)); // waitForPlayback looks for a stall itself
     if (stalled) {
       if (this.sources.size) this.trace({ e: "stall" });
       this.stopAll({ buffering: true });
