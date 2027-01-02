@@ -35,6 +35,10 @@ On Linux, before the tag:
    - `node youtube.mjs` (live YouTube; retry a step an ad or bot check spoiled);
    - `node controls.mjs` (where the button sits in YouTube's own player);
    - `node memory.mjs`;
+   - `node update.mjs <folder>` in Chrome and in Firefox: the version people have now
+     is updated to this one while a video is open. The folder is its unzipped release
+     (`gh release download v<version> --pattern '*.zip'`);
+   - `FIREFOX=<path> node busy.mjs` with nothing else running (about 15 minutes);
    - in Firefox (with `FIREFOX=<path>` and `FIREFOX_AR=<path to an Arabic Firefox>`),
      `QUICK=1 node local.mjs`, `node interface.mjs`, `node youtube.mjs` and
      `node controls.mjs`.
@@ -242,10 +246,16 @@ run `diff -rq <unzipped> dist/safari-extension` — only `manifest.json` and
 
 Keep `MARKETING_VERSION` in `safari/Musicless.xcodeproj/project.pbxproj`
 aligned with `extension/manifest.json` (`package-safari.sh` verifies this), and
-increment `CURRENT_PROJECT_VERSION` for each App Store Connect upload. Run
+increment `CURRENT_PROJECT_VERSION` for each App Store Connect upload, and commit
+it. Apple refuses a number it has already seen, so check the last build under
+TestFlight first (17 for 1.2.0, on both platforms). Run
 **Product → Clean Build Folder** before archiving iOS if extension files were
 deleted or renamed (iOS `.appex` bundles share their root with the executable
 and `Info.plist`, so incremental copies do not `--delete`).
+
+If you archive and export with `xcodebuild`, run `umask 022` in that shell first.
+With a stricter one, the Mac package has files only root can read, and Apple refuses
+it: "The installer package includes files that are only readable by the root user."
 
 1. Open `safari/Musicless.xcodeproj` in Xcode on macOS.
 2. Archive **Musicless (macOS)** (`Any Mac`) and **Musicless (iOS)** (`Any iOS Device`),
@@ -268,7 +278,7 @@ When setting up or reviewing the repository:
 
 1. **Description.** "Removes the background music from YouTube videos and keeps the voices. A browser extension; everything runs on your device."
 2. **Topics.** `browser-extension`, `chrome-extension`, `firefox-addon`, `chromium`, `webextension`, `youtube`, `privacy`, `onnx`, `webassembly`.
-3. **Homepage.** Empty until the Chrome Web Store listing is live, then that listing URL.
+3. **Homepage.** `https://musicless.ieasybooks.com`.
 4. **Social preview.** Upload [store/github-social-1280x640.png](store/github-social-1280x640.png), the supplied 1280×640 image with the logo, tagline, quieter product description and faint stave with a gap.
 5. **License.** Confirm the About box says MIT.
 6. **Private vulnerability reporting.** Turn it on. [SECURITY.md](../SECURITY.md) points at that form.

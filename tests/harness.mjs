@@ -35,7 +35,7 @@ mkdirSync(WORK, { recursive: true });
 // state and recordings, the recorder is bundled in, and the capture's state
 // is readable from the page. `diagnostics: false` leaves them out, as in the release.
 // Each launch gets its own copy, so parallel runs never see each other's edits.
-function prepareTestExtension(dir, source, { diagnostics, benchmark }) {
+export function prepareTestExtension(dir, source, { diagnostics = true, benchmark = false } = {}) {
   cpSync(source, dir, { recursive: true, dereference: true }); // worktrees may link the built model and runtime
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
   if (diagnostics) {
@@ -407,6 +407,57 @@ export async function chooseRecovery(frame, action) {
 
 // Pull the recorder's last `seconds` of original and output audio from the page.
 export const dump = (frame, seconds) => debugRequest(frame, "dump", { seconds });
+
+// What each copy of Musicless in the page sends to the speakers, in Firefox,
+// where the page keeps each copy's outlet (test copy, diagnostics/instrument.mjs)
+// even once Firefox has stopped that copy. Meters each outlet not metered yet,
+// in the order the copies started, and says how many there are.
+export const meterOutlets = (page) => page.evaluate(() => {
+  window.__musiclessMeters ??= [];
+  for (const outlet of window.__musiclessOutlets ?? []) {
+    if (window.__musiclessMeters.some((meter) => meter.outlet === outlet)) continue;
+    const analyser = new AnalyserNode(outlet.context, { fftSize: 2048 });
+    outlet.connect(analyser);
+    const data = new Float32Array(analyser.fftSize);
+    const meter = { outlet, peaks: [] };
+    setInterval(() => {
+      analyser.getFloatTimeDomainData(data);
+      let peak = 0;
+      for (const sample of data) peak = Math.max(peak, Math.abs(sample));
+      meter.peaks.push([performance.now(), peak]);
+    }, 100);
+    window.__musiclessMeters.push(meter);
+  }
+  return window.__musiclessMeters.length;
+});
+// Each metered copy's loudest over the last `seconds`, in dBFS (-200: silence).
+export const outletPeaks = (page, seconds) => page.evaluate((seconds) => {
+  const since = performance.now() - seconds * 1000;
+  return window.__musiclessMeters.map(({ peaks }) => {
+    const peak = Math.max(0, ...peaks.filter(([at]) => at >= since).map(([, level]) => level));
+    return Math.round(20 * Math.log10(Math.max(peak, 1e-10)));
+  });
+}, seconds);
+export const SILENT_DB = -90;
+export const HEARD_DB = -50;
+
+// Firefox: updates the extension in a page with a video Musicless routed, and
+// says how soon the new copy took over, and how loud the stopped copy was
+// from 0.3 s to 1.3 s after that: silent, as the new copy closes its leash at
+// once (audio.js).
+export async function updateHearingStoppedCopy(browser, page, extensionDir) {
+  await meterOutlets(page);
+  const started = Date.now();
+  await browser.installExtension(extensionDir);
+  while ((await meterOutlets(page)) < 2) {
+    if (Date.now() - started > 15000) throw new Error("no new copy 15 s after the update");
+    await sleep(50);
+  }
+  const takeover_ms = Date.now() - started;
+  await sleep(1300);
+  const [stopped_at_once_db] = await outletPeaks(page, 1);
+  return { takeover_ms, stopped_at_once_db };
+}
 
 // Sync, similarity and gap metrics for a recording (see analyze.py).
 // With `source` (the page's media file), speed-independent checks against 1x Spleeter run too.

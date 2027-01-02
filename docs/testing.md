@@ -25,6 +25,8 @@ Build the sets as described below.
 | YouTube markup or extension loading | `node controls.mjs` or `node loader.mjs`, plus local checks |
 | Memory lifetime or buffer retention | `MEDIA_SET=synth node memory.mjs` and `node soak.mjs` |
 | Firefox only (an update or removal, the leash) | `FIREFOX=<path> MEDIA_SET=synth QUICK=1 node local.mjs` |
+| When a chunk starts, or the audio clock (`session.js`) | `FIREFOX=<path> node busy.mjs`, plus QUICK in both browsers |
+| The messages and marks an older copy leaves in the page (`capture.js`, `capture-bus.js`, `audio.js`, `playback-intent.js`) | `node update.mjs <older release>` in Chrome and Firefox |
 | Safari only (`safari/`, `safari-silence.js`, WebKit paths) | `npm run unit`, `../scripts/package-safari.sh`, and manual Mac/iPhone/iPad TestFlight pass (see [release.md](release.md#8-apple-app-store-safari-for-mac-iphone-and-ipad)) |
 
 `CHROME=/path/to/browser` selects Chrome, Edge, Brave or Chromium. Set
@@ -158,6 +160,35 @@ release package) and `PORT` lets several browsers run side by side.
 sync holds. (The whole browser grows slowly while playing a long Media Source
 stream, by about as much without Musicless: 61 MB with Musicless off against 80 MB
 with it on over the same 12 minutes.)
+
+## Starts on a busy page
+
+```sh
+FIREFOX=/path/to/firefox node busy.mjs   # ROUNDS=6, about 15 minutes
+```
+
+Seeks 48 times while the page's own scripts block its main thread for 220 ms at a
+time, and checks that each start is in time with the picture. While a page is busy,
+Firefox's audio clock stays at an old reading, and a chunk scheduled by it comes
+late for up to 12 s. At most one start in ten may be late: 1.1.3 had 4 late in 56,
+1.2.0 before its fix 24 in 80, and 1.2.0 as released 1 in 96. Run it with nothing
+else on the computer.
+
+## Updating from an older release
+
+```sh
+gh release download v1.1.3 --pattern 'musicless-1.1.3.zip' --dir .work/old
+unzip -q .work/old/musicless-1.1.3.zip -d .work/old/1.1.3
+node update.mjs .work/old/1.1.3          # and again with FIREFOX=/path/to/firefox
+```
+
+Installs the older release, opens a video, updates to this version and listens. In
+Firefox the new copy must take the open video over, alone and with the music
+removed: while it plays, while Musicless is off for it, and while Musicless holds
+it. In Chrome the older copy must fail closed, and the page must work again once it
+is reloaded. The settings must survive. `local.mjs` updates to the same version, so
+it cannot see a message or a mark that changed between two releases. If the test
+hooks no longer fit an old release, the run says so.
 
 ## Paired browser benchmark
 
