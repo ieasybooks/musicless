@@ -43,8 +43,9 @@ export async function checkSite(site, expected) {
     const response = await get(site + path);
     assert.equal(response.status, 200, path + ' status (no redirects)');
     if (mime(file.path)) assert.match(response.headers.get('content-type') || '', mime(file.path), path + ' MIME type');
-    assert.match(response.headers.get('cache-control') || '', /max-age=0/, path + ' caching');
-    assert.match(response.headers.get('cache-control') || '', /no-transform/, path + ' must preserve the published bytes');
+    // Only assets may be compressed on the way: no-transform keeps Cloudflare's additions out of the pages (see release.mjs).
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=0, must-revalidate' + (path.startsWith('/assets/') ? '' : ', no-transform'), path + ' caching');
+    if (site === SITE && path.endsWith('.wasm')) assert.match(response.headers.get('content-encoding') || '', /^(br|gzip|zstd)$/, path + ' must arrive compressed');
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff', path + ' nosniff');
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.equal(bytes.length, file.bytes, path + ' byte length');

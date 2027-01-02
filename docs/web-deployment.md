@@ -41,9 +41,11 @@ immutable caching, before deployment.
 Stable asset names revalidate in browsers so a deployment does not keep old
 JavaScript or WASM cached. Cloudflare still caches the static files at its edge.
 An unknown path returns a 404, not the homepage.
-The responses also use `no-transform` to prevent automatic HTML changes,
-including the parent zone's Web Analytics beacon injection. Live checks verify
-the files' bytes and this header.
+The pages also use `no-transform` to prevent automatic HTML changes,
+including the parent zone's Web Analytics beacon injection. It switches off
+Cloudflare's compression too, so the files in `/assets/` go without it: the
+14 MB WASM runtime is about 3 MB compressed. Live checks verify the files'
+bytes, these headers, and that the WASM runtime arrives compressed.
 
 ## One-time setup
 

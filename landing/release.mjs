@@ -17,8 +17,19 @@ await writeFile(join(out, '_redirects'), storeRedirects.map(([path, url]) => `${
 // Stable asset names must revalidate after a deployment. Cloudflare still
 // caches and serves static assets at the edge without running Worker code.
 // no-transform prevents the zone's automatic HTML injections from changing
-// these pages (including its Web Analytics beacon).
-await writeFile(join(out, '_headers'), '/*\n  Cache-Control: public, max-age=0, must-revalidate, no-transform\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n');
+// the pages (including its Web Analytics beacon). It also stops Cloudflare from
+// compressing, so the assets, which are not HTML, go without it: the WASM
+// runtime is 14 MB, and about 3 MB compressed. "!" drops the value set above;
+// without it Cloudflare would join the two.
+const revalidate = 'Cache-Control: public, max-age=0, must-revalidate';
+await writeFile(join(out, '_headers'), `/*
+  ${revalidate}, no-transform
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+/assets/*
+  ! Cache-Control
+  ${revalidate}
+`);
 
 const files = [];
 async function walk(dir) {
